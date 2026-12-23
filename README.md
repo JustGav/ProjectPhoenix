@@ -134,7 +134,7 @@ J1008 is an unpopulated 14-hole footprint. **Hole 1 is the square pad.** The sev
 |---|---|---|---|---|
 | 1 | TCK | 2 | **GPIO18** | Output |
 | 2 | GND | VSS | **GND** | Common ground. Connect it first |
-| 3 | TRST | 199 | **GPIO22** | Output, active low |
+| 3 | TRST | 199 | **GPIO22** | Output, held high. Required: the board holds TRST low when it is not driven |
 | 4 | GND | VSS | GND (optional) | |
 | 5 | TDO | 246 | **GPIO19** | Input |
 | 6 | GND | VSS | GND (optional) | |
@@ -201,7 +201,17 @@ hudi mon
 | `bypass` | `bypass ok` |
 | `hudi mon` | `boot_dr 0x42524b0c`: the CPU is halted in its debug monitor |
 
-`IR capture 0xffffffff` means nothing answered. Check ground, the TCK/TMS/TDI/TDO wires and that the speaker is powered.
+`hudi mon` halts the speaker. Power-cycle it before you use it normally again.
+
+| Symptom | Likely cause |
+|---|---|
+| `IR capture 0xffffffff` | Nothing answered. Check ground, the TCK/TMS/TDI/TDO wires and that the speaker is powered |
+| `IR capture 0x00000000` on every try | TRST (hole 3) is not connected. The board holds TRST low, which keeps the JTAG logic in reset |
+| IR capture changes between tries, or `bypass` fails | A marginal lead, usually TDO. Replace the jumper rather than reseating it, and add a second ground |
+| The speaker reboots on `tap`, or will not boot with J1008 attached | The probe pulses TRST, which on the ZP100 also resets the CPU. Flash the current `ZP100/esp32/` firmware: it holds TRST high and resets the JTAG logic with TMS only. Also check that TRST (hole 3) and RESET (hole 13) are not swapped |
+| esptool stops with `No more data to read from the serial port` | The ESP32's USB serial link is dropping. Try `-b 115200`, another cable or USB port, or another ESP32 board |
+
+Before an install, check that the speaker stays up through a `tap`, for example by leaving `ping` running against it.
 
 ---
 

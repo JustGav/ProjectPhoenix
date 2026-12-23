@@ -47,6 +47,10 @@ def open_port(port: str, baud: int) -> serial.Serial:
     ser.timeout = 0.2
     ser.dsrdtr = False
     ser.rtscts = False
+    # Set the lines before open: a DTR/RTS pulse on open resets the ESP32 probe
+    # through its auto-reset circuit.
+    ser.dtr = False
+    ser.rts = False
     try:
         ser.open()
     except serial.SerialException as exc:
@@ -73,6 +77,12 @@ def main() -> int:
         help="J1000, 38400",
     )
     parser.add_argument("--image", type=Path, default=IMAGE)
+    parser.add_argument(
+        "--aseentry",
+        type=int,
+        metavar="WAIT_MS",
+        help="arm `exp aseentry`, wait this long for a power-cycle, and start from ASE at reset",
+    )
     args = parser.parse_args()
 
     image = args.image.read_bytes()
@@ -117,7 +127,10 @@ def main() -> int:
         buf = run(f"hudi peek 0x{addr:08x}")
         for line in buf.splitlines():
             if line.startswith("peek "):
-                return int(line.split("=")[-1].strip(), 16)
+                try:
+                    return int(line.split("=")[-1].strip(), 16)
+                except ValueError:
+                    return None  # "peek monitor not ready": let the caller retry
         return None
 
     def read_until(pred, timeout: float) -> str:
@@ -146,21 +159,42 @@ def main() -> int:
 
     code = 1
     try:
-        time.sleep(2.5)
+        time.sleep(3.5)
         jtag.reset_input_buffer()
         uart.reset_input_buffer()
         threading.Thread(target=uart_reader, daemon=True).start()
 
-        run("tap")
+        def tap() -> bool:
+            # A marginal J1008 link can read the IR capture as all ones; retry.
+            for _ in range(5):
+                if "tap ok" in run("tap"):
+                    return True
+                time.sleep(0.5)
+            return False
+
+        tap()
+        at_reset = False
+        if args.aseentry:
+            log(f"ARMED: power-cycle the ZP100 within {args.aseentry // 1000} s")
+            ent = run(f"exp aseentry {args.aseentry} 3", args.aseentry / 1000 + 70)
+            if "aseentry ok" not in ent:
+                log("aseentry did not catch the reset")
+                return 2
+            run("tap")
+            at_reset = True
         ready = False
         for attempt in range(4):
             log(f"attempt {attempt}")
-            run("hudi cont")
-            run("exp ir 0x70")
-            time.sleep(0.05)
-            run("exp ir 0x60")
-            time.sleep(2.0)
-            run("hudi halt")
+            if not at_reset and not tap():
+                continue
+            if not at_reset:
+                run("hudi cont")
+                run("exp ir 0x70")
+                time.sleep(0.05)
+                run("exp ir 0x60")
+                time.sleep(2.0)
+                run("hudi halt")
+            at_reset = False
             mon = run("hudi mon", 30)
             rom = peek_word(0xA0000000)
             log(f"rom {rom:#x}" if rom is not None else "rom missing")
@@ -171,7 +205,10 @@ def main() -> int:
             log("probe not ready")
             return 2
 
-        if "hudi sdinit done" not in run("hudi sdinit", 25):
+        for _ in range(3):
+            if "hudi sdinit done" in run("hudi sdinit", 25):
+                break
+        else:
             log("sdinit failed")
             return 1
 
