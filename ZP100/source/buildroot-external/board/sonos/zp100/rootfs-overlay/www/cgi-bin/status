@@ -34,12 +34,15 @@ valid_ip() {
 }
 
 # Audio path hardware (TI DSP driver, control device, DSP firmware) as the kernel exposes it.
-dsp_dev=false; audioctl=false; dsp_fw=false; dsp_state=off; dsp_irq=none
+dsp_dev=false; audioctl=false; dsp_fw=false; dsp_state=off; dsp_irq=none; dsp_fw_state=none
 DSP_PROC_FILE="${DSP_PROC:-/proc/driver/audio/dsp}"
 [ -e "${DSP_DEV:-/dev/dsp_dev}" ] && dsp_dev=true
 [ -e "${AUDIOCTL_DEV:-/dev/audioctl}" ] && audioctl=true
 if [ -r "$DSP_PROC_FILE" ]; then
 	grep -q '^fw=loaded' "$DSP_PROC_FILE" && dsp_fw=true
+	# loaded, stopped (zp100d stops the DSP while the amp is in standby; it boots
+	# again with the amp), missing, bad, not_loaded, no_ready
+	dsp_fw_state=$(sed -n 's/^fw=\([a-z_]*\)$/\1/p' "$DSP_PROC_FILE")
 	dsp_state=$(sed -n 's/^state=\([a-z_]*\)$/\1/p' "$DSP_PROC_FILE")
 	dsp_irq=$(sed -n 's/^irq_mode=\([a-z_]*\)$/\1/p' "$DSP_PROC_FILE")
 fi
@@ -51,6 +54,6 @@ wifi_connected=false
 valid_ip "$eth_ip" && eth_connected=true
 valid_ip "$wifi_ip" && wifi_connected=true
 
-printf '{"ok":true,"hostname":"%s","uptime_s":%s,"mem_total_kb":%s,"mem_avail_kb":%s,"jffs":%s,"eth_ip":"%s","wifi_ip":"%s","eth_connected":%s,"wifi_connected":%s,"audio_hw":{"dsp_dev":%s,"audioctl":%s,"dsp_fw":%s,"dsp_state":"%s","dsp_irq":"%s"},"audio":%s}\n' \
+printf '{"ok":true,"hostname":"%s","uptime_s":%s,"mem_total_kb":%s,"mem_avail_kb":%s,"jffs":%s,"eth_ip":"%s","wifi_ip":"%s","eth_connected":%s,"wifi_connected":%s,"audio_hw":{"dsp_dev":%s,"audioctl":%s,"dsp_fw":%s,"dsp_state":"%s","dsp_irq":"%s","dsp_fw_state":"%s"},"audio":%s}\n' \
 	"${host:-sonos-zp100}" "${up:-0}" "${mem_tot:-0}" "${mem_free:-0}" "$jffs" \
-	"$eth_ip" "$wifi_ip" "$eth_connected" "$wifi_connected" "$dsp_dev" "$audioctl" "$dsp_fw" "${dsp_state:-off}" "${dsp_irq:-none}" "$hw"
+	"$eth_ip" "$wifi_ip" "$eth_connected" "$wifi_connected" "$dsp_dev" "$audioctl" "$dsp_fw" "${dsp_state:-off}" "${dsp_irq:-none}" "${dsp_fw_state:-none}" "$hw"

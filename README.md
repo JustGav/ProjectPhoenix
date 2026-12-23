@@ -39,6 +39,8 @@ This repository holds the built firmware, the apps, the ESP32 probe firmware and
 
 ## 1. What is in this repository
 
+What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+
 ```text
 ZP100/
   images/     Linux kernel and root filesystem for a full install

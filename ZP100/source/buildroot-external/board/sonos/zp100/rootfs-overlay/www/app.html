@@ -402,11 +402,19 @@ function renderAudioHw(d) {
   const irqOk = irqMode === "irq" || irqMode === "irq_idle";
   onOff($("dspCtl"), irqOk, irqMode === "irq" ? "Delivered" : "Idle (masked)",
         irqMode === "poll" ? "Polling" : (irqMode === "storm_poll" ? "Flood, polling" : "Off"));
+  /* zp100d stops the DSP while the amp is in standby and boots it again with the amp;
+   * the driver keeps volume and tone for that boot. Standby is not a fault. */
+  const standby = drv && !hw.dsp_fw && hw.dsp_fw_state === "stopped";
   onOff($("dspFw"), !!hw.dsp_fw, "Loaded", "Not loaded");
   onOff($("dspPath"), drv && !!hw.dsp_fw, "Ready", "Not available");
-  $("dspHwState").textContent = drv && hw.dsp_fw ? "Running" :
+  if (standby) {
+    for (const id of ["dspFw", "dspPath"]) $(id).className = "badge";
+    $("dspFw").textContent = "Standby (boots on play)";
+    $("dspPath").textContent = "Ready on play";
+  }
+  $("dspHwState").textContent = drv && hw.dsp_fw ? "Running" : standby ? "Standby" :
     (hw.dsp_state === "failed" ? "Failed" : (drv ? "Not booted" : "No driver"));
-  $("dspHwState").className = "badge " + (drv && hw.dsp_fw ? "run" : "err");
+  $("dspHwState").className = "badge " + (drv && hw.dsp_fw ? "run" : standby ? "" : "err");
 }
 let speakerPlaying = false;  /* from the last status reply: sets the refresh rate */
 async function refreshStatus() {

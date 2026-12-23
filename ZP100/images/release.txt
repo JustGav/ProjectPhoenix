@@ -1,5 +1,5 @@
-release=2026.12.23-1536
+release=2026.12.23-1659
 layout=stage3
 kernel=zp100-uart-kernel.bin 1441824 bytes
 rootfs=zp100-uart-rootfs.bin 4857856 bytes
-built=2026-12-23T15:36Z
+built=2026-12-23T16:59Z

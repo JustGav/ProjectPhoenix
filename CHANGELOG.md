@@ -1,0 +1,40 @@
+# Changelog
+
+Releases of Project Phoenix for the Sonos ZP100. A release is named after its build time in UTC (`YYYY.MM.DD-HHMM`). That is the `release=` line in `ZP100/images/release.txt`, and the speaker shows it on the dashboard.
+
+A new image needs a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the dashboard's **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
+
+## 2026.12.23-1659
+
+Dashboard only. The kernel, the apps and install0 are the same as in 1536.
+
+- **DSP standby is no longer shown as a fault.** When nothing plays, the amplifier goes into standby and the DSP stops with it, then boots again as soon as something plays. The **DAC & DSP** card used to show this as red "Not loaded" and "Not booted". It now shows **Standby**. Real faults, such as missing or bad DSP firmware, still show red.
+- `/cgi-bin/status` reports the DSP firmware state as `audio_hw.dsp_fw_state` (`loaded`, `stopped`, `missing`, and so on).
+
+## 2026.12.23-1536
+
+- **Wi-Fi first.** Once Wi-Fi has an address, the speaker switches Ethernet off and runs on Wi-Fi only. If Wi-Fi fails, for example after a wrong password, Ethernet comes back on. Ethernet is needed until Wi-Fi is set up.
+- **Bass, treble and loudness now change the sound.** Before, they were saved but never reached the DSP. They are applied as soon as you save them, and kept while the DSP is in standby.
+- **Chromecast works with Music Assistant and Home Assistant together.** The receiver now holds up to 4 sender connections at once, so the two no longer knock each other off. A new sender never closes the one that is playing. Music Assistant's own receiver app is accepted.
+- An Ethernet start-up race (the DHCP client bringing the link back up) is fixed.
+- README: after install0, disconnect the JTAG lead and let the speaker boot with the UART attached; what a good first boot looks like; Wi-Fi set-up; copying the DSP firmware after every full install.
+
+## Tools and probe (2026-12-23)
+
+No new image.
+
+- **ESP32 probe firmware:** holds TRST high and resets the JTAG logic with TMS only. On the ZP100, TRST also resets the CPU, so the old firmware rebooted a running speaker.
+- **`zp100-install0-boot.py`:** retries the TAP check and SDRAM set-up, copes with a monitor that is not ready yet, and keeps the serial ports' DTR/RTS low from the moment it opens them.
+- README: TRST is required; troubleshooting for constant IR captures, loose leads and reboots on `tap`.
+
+## 2026.12.23-1216
+
+First public release.
+
+- Linux 6.6 kernel and SquashFS root filesystem for install0, in the stage3 NAND layout with APPS and RECOVERY partitions.
+- Players: SendSpin, Chromecast, AirPlay and Sonos S1, plus `zp100d` for the amplifier, volume, front panel and DSP. Chromecast, AirPlay and Sonos start switched off.
+- Web dashboard: speaker name, players, audio and amplifier, DSP profiles, DAC and DSP status, Wi-Fi, credentials, SSH keys and app updates.
+- Over-the-air app updates from this repository (`ZP100/apps/index.txt`).
+- install0 NAND installer, which is also the RECOVERY image.
+- ESP32 H-UDI (JTAG) probe firmware, the payload server and install tools.
+- GPL source: Buildroot external tree, kernel patches and configurations.
