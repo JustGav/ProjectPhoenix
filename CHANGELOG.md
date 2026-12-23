@@ -4,6 +4,15 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 A new image needs a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the dashboard's **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.23-1810
+
+**The 5-band EQ now changes the sound.** Install this image. The DSP driver and the dashboard changed as well as `zp100d`, so updating `zp100d` alone from the **Apps** card is not enough.
+
+- **Band EQ in the DSP.** The stock DSP program has no band EQ, so the driver adds a small routine of its own after the DSP's bass, treble and loudness stages. Each band (60 Hz, 250 Hz, 1 kHz, 4 kHz, 12 kHz) is a peaking filter on both channels. A band set to 0 is switched off. The driver applies the routine only if the speaker's DSP code is the expected stock code; otherwise the DSP runs unchanged without EQ. `/proc/driver/audio/dsp` shows `eq=installed` and the number of active filters.
+- **Each EQ step is 1.5 dB**, so the ends of a slider are +15 dB and −15 dB. The settings are kept while the DSP is in standby.
+- **The EQ sliders apply when you let go of them**, like bass and treble. Before, they only changed the number on screen and were never saved.
+- Strong boosts can clip at high volume: unlike bass and treble, the EQ is not limited near full volume. Cutting the other bands gives a cleaner result than a big boost.
+
 ## 2026.12.23-1732
 
 Update the `zp100d` app from the dashboard's **Apps** card, or install this image. Only `zp100d` changed, and it includes the 1723 volume fix.

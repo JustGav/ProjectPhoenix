@@ -27,6 +27,9 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef int16_t s16;
 typedef int32_t s32;
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
 #endif
 
 /* HPI register offsets from the CS1 base (HCNTL1:0 on A3:A2). */
@@ -101,6 +104,30 @@ struct zdsp_fw {
 	u16 loud_n;
 };
 
+/*
+ * Band EQ: our stages added after the stock filter chain (zp100_dsp_eq.s).
+ * The driver writes them into DSP memory the stock program never uses and
+ * turns the stock instruction at HOOK into a branch to them, but only when
+ * the stock words at HOOK and BIQUAD are the expected ones.
+ */
+#define ZDSP_EQ_BANDS		5
+#define ZDSP_EQ_STAGES		(2 * ZDSP_EQ_BANDS)	/* left and right */
+#define ZDSP_EQ_HOOK		0x3022	/* st #9728,*sp(0x23): after the stock filters */
+#define ZDSP_EQ_HOOK_W0		0x7623
+#define ZDSP_EQ_HOOK_W1		0x2600
+#define ZDSP_EQ_BIQUAD		0x32ad	/* stock double-precision biquad */
+#define ZDSP_EQ_BIQUAD_W0	0x4a16	/* pshm ar6 */
+#define ZDSP_EQ_BIQUAD_W1	0xeefe	/* frame -2 */
+#define ZDSP_EQ_SAVE		0x02c0	/* caller's AR1 */
+#define ZDSP_EQ_DESC		0x02c2	/* {buffer, state, coef} per stage, then 0 */
+#define ZDSP_EQ_COEF		0x02e4	/* 5 words per band: b0 b1 b2 -a1 -a2, Q14 */
+#define ZDSP_EQ_STATE		0x0300	/* 8 words per stage */
+#define ZDSP_EQ_REGION		0x02c0	/* first word we use */
+#define ZDSP_EQ_REGION_END	0x0368	/* one past the code */
+#define ZDSP_EQ_BUF_L		0x2600	/* stock left block buffer (126 x 32-bit) */
+#define ZDSP_EQ_BUF_R		0x26fc	/* stock right block buffer */
+#define ZDSP_EQ_COEFS		5
+
 struct zdsp_stats {
 	u32 bytes_to_dsp;
 	u32 chunks;
@@ -141,6 +168,13 @@ struct zdsp {
 	u16 max_effect;
 
 	u16 params[ZDSP_PARAM_WORDS];	/* last read-back of 0x400.. */
+
+	/* Band EQ. eq_patch: install it at the next load. eq_installed: the
+	 * running program has it. eq_on/eq_coef: what is (or will be) loaded. */
+	int eq_patch;
+	int eq_installed;
+	u8 eq_on[ZDSP_EQ_BANDS];
+	s16 eq_coef[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS];
 	struct zdsp_stats st;
 };
 
@@ -208,6 +242,16 @@ void zdsp_ring_commit(struct zdsp *z, u32 n);
 void zdsp_ring_discard(struct zdsp *z);
 /* Words of PCM queued inside the DSP buffer. */
 u32 zdsp_dsp_buffered(const struct zdsp *z);
+
+/* Band EQ. zdsp_eq_patch_ok: the firmware has the stock words the patch
+ * relies on and nothing of its own in the EQ region. zdsp_set_eq stores the
+ * bands and, if the patch is installed, writes them to the DSP. */
+int zdsp_fw_word(const struct zdsp_fw *fw, u16 addr, u16 *val);
+int zdsp_eq_patch_ok(const struct zdsp_fw *fw);
+void zdsp_set_eq(struct zdsp *z, const u8 on[ZDSP_EQ_BANDS],
+		 const s16 coef[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS]);
+/* Stages active in the DSP's table (0 when the patch is not installed). */
+int zdsp_eq_stages(const struct zdsp *z);
 
 /* Volume/tone: fill cmds (max 3) with the mailbox commands to send, in
  * order, exactly as stock's ioctl 22 / ioctl 15. Returns the count. */

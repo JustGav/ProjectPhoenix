@@ -127,7 +127,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <button id="dspSaveAsBtn" class="sec" type="button">Save As</button>
       <button id="dspDeleteBtn" class="sec" type="button">Delete</button>
     </div>
-    <pre id="dspLog">Bass, treble and loudness apply as you set them. Boosts are limited near full volume. Band EQ and shaper are saved only.</pre>
+    <pre id="dspLog">Bass, treble, loudness and the band EQ apply as you set them. Boosts are limited near full volume. The shaper is saved only.</pre>
   </section>
 
 
@@ -828,11 +828,13 @@ function dspDone(r, what) {
   return r.ok ? (what + (r.applied ? ", applied to the DSP." : ", saved only: the DSP did not answer."))
               : ("Error: " + (r.error || "save_failed"));
 }
-// Bass and treble go to the DSP as soon as the slider is released (loudness on toggle, above).
-["dspBass","dspTreble"].forEach(id => {
+// Bass, treble and the EQ bands go to the DSP as soon as the slider is released (loudness on toggle, above).
+const DSP_SLIDER_NAMES = {dspBass:"Bass", dspTreble:"Treble", dspEq60:"60 Hz", dspEq250:"250 Hz",
+  dspEq1k:"1 kHz", dspEq4k:"4 kHz", dspEq12k:"12 kHz"};
+Object.keys(DSP_SLIDER_NAMES).forEach(id => {
   $(id).onchange = async () => {
     const r = await postForm("/cgi-bin/dsp", dspForm());
-    $("dspLog").textContent = dspDone(r, (id === "dspBass" ? "Bass " : "Treble ") + $(id).value);
+    $("dspLog").textContent = dspDone(r, DSP_SLIDER_NAMES[id] + " " + $(id).value);
     if (r.ok) fillDsp(r);
   };
 });

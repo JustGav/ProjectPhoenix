@@ -823,6 +823,171 @@ static int dsp_push_tone(int32_t bass, int32_t treble)
 	return rc;
 }
 
+/*
+ * Band EQ: eq60= .. eq12k= in dsp.conf, -10..10 steps of 1.5 dB (+-15 dB).
+ * Each band is an RBJ peaking biquad (Q 0.7; Q 1 at 12 kHz, where a wider
+ * band at +15 dB does not fit Q14) that the zp100_dsp driver runs inside the DSP after
+ * the stock tone stages (its EQ patch). The DSP's biquad takes Q14
+ * coefficients {b0, b1, b2, -a1, -a2}. At 60 and 250 Hz plain rounding to Q14
+ * moves the peak a lot, so for low bands the nearest coefficients are
+ * searched for the best fit to the designed curve, with the DC gain kept at
+ * exactly 1. No libm: the band centres are fixed. This ABI must match
+ * package/zp100-dsp/src/zp100_dsp.h.
+ */
+#define ZP100_EQ_BANDS 5
+struct zp100_dsp_eq { int32_t mask; int16_t coef[ZP100_EQ_BANDS][5]; };
+#define ZP100_DSP_SET_EQ _IOW('Z', 70, struct zp100_dsp_eq)
+
+#define EQ_FS 44100.0
+#define EQ_HALF_DB_PER_STEP 3	/* 1.5 dB */
+#define EQ_PI 3.14159265358979323846
+#define EQ_ONE 16384
+
+static const double eq_freq[ZP100_EQ_BANDS] = { 60, 250, 1000, 4000, 12000 };
+static const double eq_q[ZP100_EQ_BANDS] = { 0.7, 0.7, 0.7, 0.7, 1.0 };
+static const char *const eq_key[ZP100_EQ_BANDS] = { "eq60=", "eq250=", "eq1k=", "eq4k=", "eq12k=" };
+
+/* sin(x) for 0 <= x <= pi. */
+static double eq_sin(double x)
+{
+	double t, sum, x2;
+	int k;
+
+	if (x > EQ_PI / 2) x = EQ_PI - x;
+	x2 = x * x;
+	t = sum = x;
+	for (k = 1; k < 10; k++) {
+		t *= -x2 / ((2 * k) * (2 * k + 1));
+		sum += t;
+	}
+	return sum;
+}
+
+static double eq_cos(double x)	/* 0 <= x <= pi */
+{
+	double y = EQ_PI / 2 - x;
+	return y >= 0 ? eq_sin(y) : -eq_sin(-y);
+}
+
+/* |H(e^jw)|^2 for normalised b[3], a[3] (a[0] = 1). */
+static double eq_mag2(const double *b, const double *a, double w)
+{
+	double c = eq_cos(w), sn = eq_sin(w), c2 = c * c - sn * sn, s2 = 2 * c * sn;
+	double nr = b[0] + b[1] * c + b[2] * c2, ni = -(b[1] * sn + b[2] * s2);
+	double dr = a[0] + a[1] * c + a[2] * c2, di = -(a[1] * sn + a[2] * s2);
+
+	return (nr * nr + ni * ni) / (dr * dr + di * di);
+}
+
+static void eq_design(double f0, double q, int step, double *b, double *a)
+{
+	double A = 1, w = 2 * EQ_PI * f0 / EQ_FS, al = eq_sin(w) / (2 * q), c = eq_cos(w), a0;
+	int i, half = EQ_HALF_DB_PER_STEP * (step < 0 ? -step : step);
+
+	for (i = 0; i < half; i++)
+		A *= 1.0292005271944282;	/* 10^(0.5/40): A = 10^(dB/40) */
+	if (step < 0) A = 1 / A;
+	a0 = 1 + al / A;
+	b[0] = (1 + al * A) / a0; b[1] = -2 * c / a0; b[2] = (1 - al * A) / a0;
+	a[0] = 1; a[1] = -2 * c / a0; a[2] = (1 - al / A) / a0;
+}
+
+static int eq_fits16(long v) { return v >= -32768 && v <= 32767; }
+
+static long eq_round(double v) { return v < 0 ? -(long)(-v + 0.5) : (long)(v + 0.5); }
+
+/* Q14 coefficients for one band; 0 if they do not fit. */
+static int eq_band_coef(int band, int gain_db, int16_t out[5])
+{
+	double b[3], a[3], qb[3], qa[3], grid_w[25], tgt[25], best = 1e30;
+	long rb0, rb2, ra1, ra2, best_c[5];
+	int n = 0, k, d1, d2, e0, e2, span;
+	double f0 = eq_freq[band];
+
+	eq_design(f0, eq_q[band], gain_db, b, a);
+	rb0 = eq_round(b[0] * EQ_ONE); rb2 = eq_round(b[2] * EQ_ONE);
+	ra1 = eq_round(-a[1] * EQ_ONE); ra2 = eq_round(-a[2] * EQ_ONE);
+	for (k = -12; k <= 12; k++) {
+		double f = f0, m = k < 0 ? 0.8408964152537145 : 1.189207115002721;	/* 2^(-1/4), 2^(1/4) */
+		int j;
+
+		for (j = 0; j < (k < 0 ? -k : k); j++) f *= m;
+		if (f < 10 || f > 20000) continue;
+		grid_w[n] = 2 * EQ_PI * f / EQ_FS;
+		tgt[n] = eq_mag2(b, a, grid_w[n]);
+		n++;
+	}
+	span = f0 < 500 ? 1 : 0;
+	best_c[0] = rb0; best_c[2] = rb2; best_c[3] = ra1; best_c[4] = ra2;
+	best_c[1] = (EQ_ONE - ra1 - ra2) - rb0 - rb2;
+	for (d1 = -4 * span; d1 <= 4 * span; d1++)
+	for (d2 = -4 * span; d2 <= 4 * span; d2++)
+	for (e0 = -3 * span; e0 <= 3 * span; e0++)
+	for (e2 = -3 * span; e2 <= 3 * span; e2++) {
+		long c0 = rb0 + e0, c2 = rb2 + e2, c3 = ra1 + d1, c4 = ra2 + d2;
+		long c1 = (EQ_ONE - c3 - c4) - c0 - c2;	/* DC gain exactly 1 */
+		double worst = 1;
+
+		/* Poles inside the unit circle: |a2| < 1, |a1| < 1 + a2. */
+		qa[0] = 1; qa[1] = -(double)c3 / EQ_ONE; qa[2] = -(double)c4 / EQ_ONE;
+		if (qa[2] >= 1 || qa[2] <= -1 || (qa[1] < 0 ? -qa[1] : qa[1]) >= 1 + qa[2])
+			continue;
+		qb[0] = (double)c0 / EQ_ONE; qb[1] = (double)c1 / EQ_ONE; qb[2] = (double)c2 / EQ_ONE;
+		for (k = 0; k < n && worst < best; k++) {
+			double r = eq_mag2(qb, qa, grid_w[k]) / tgt[k];
+
+			if (r < 1) r = 1 / r;
+			if (r > worst) worst = r;
+		}
+		if (worst < best) {
+			best = worst;
+			best_c[0] = c0; best_c[1] = c1; best_c[2] = c2; best_c[3] = c3; best_c[4] = c4;
+		}
+	}
+	for (k = 0; k < 5; k++) {
+		if (!eq_fits16(best_c[k])) return 0;
+		out[k] = (int16_t)best_c[k];
+	}
+	return 1;
+}
+
+static int clamp_eq(long v) { return v < -10 ? -10 : v > 10 ? 10 : (int)v; }
+
+static void dsp_read_eq(int gain[ZP100_EQ_BANDS])
+{
+	char line[96];
+	FILE *f = fopen(dsp_conf_path(), "r");
+	int b;
+
+	for (b = 0; b < ZP100_EQ_BANDS; b++) gain[b] = 0;
+	if (!f) return;
+	while (fgets(line, sizeof(line), f))
+		for (b = 0; b < ZP100_EQ_BANDS; b++)
+			if (strncmp(line, eq_key[b], strlen(eq_key[b])) == 0)
+				gain[b] = clamp_eq(strtol(line + strlen(eq_key[b]), NULL, 10));
+	fclose(f);
+}
+
+/* "ok", "unsupported" (the DSP program has no EQ, or an old driver) or "unavailable". */
+static const char *dsp_push_eq(const int gain[ZP100_EQ_BANDS], int *mask_out)
+{
+	struct zp100_dsp_eq e;
+	int b, fd, rc, err;
+
+	memset(&e, 0, sizeof(e));
+	for (b = 0; b < ZP100_EQ_BANDS; b++)
+		if (gain[b] != 0 && eq_band_coef(b, gain[b], e.coef[b]))
+			e.mask |= 1 << b;
+	*mask_out = e.mask;
+	fd = open(ZP100_DSP_DEV, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) return "unavailable";
+	rc = ioctl(fd, ZP100_DSP_SET_EQ, &e);
+	err = errno;
+	close(fd);
+	if (rc == 0) return "ok";
+	return (err == EOPNOTSUPP || err == ENOTTY) ? "unsupported" : "unavailable";
+}
+
 static void m16_push_volume(int m16_fd, zp100_state_t *s)
 {
 	(void)dsp_push_volume(s);
@@ -1067,14 +1232,21 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 		/* Volume and tone to the DSP: run by S55dsp after insmod, and by
 		 * /cgi-bin/dsp after it saves bass/treble. */
 		int32_t bass, treble, loudness;
+		int gain[ZP100_EQ_BANDS], mask = 0;
+		const char *eq;
 
 		dsp_read_profile(&bass, &treble, &loudness);
+		dsp_read_eq(gain);
 		if (dsp_push_tone(bass, treble) != 0 || dsp_push_volume(s) != 0)
 			snprintf(resp, rcap, "{\"ok\":false,\"error\":\"dsp_unavailable\",\"bass\":%d,\"treble\":%d,\"loudness\":%d}\n",
 				 (int)bass, (int)treble, (int)loudness);
-		else
-			snprintf(resp, rcap, "{\"ok\":true,\"bass\":%d,\"treble\":%d,\"loudness\":%d}\n",
-				 (int)bass, (int)treble, (int)loudness);
+		else {
+			eq = dsp_push_eq(gain, &mask);
+			snprintf(resp, rcap, "{\"ok\":true,\"bass\":%d,\"treble\":%d,\"loudness\":%d,"
+				 "\"eq\":\"%s\",\"eq_bands\":[%d,%d,%d,%d,%d],\"eq_mask\":%d}\n",
+				 (int)bass, (int)treble, (int)loudness, eq,
+				 gain[0], gain[1], gain[2], gain[3], gain[4], mask);
+		}
 		return;
 	}
 	if (strcmp(cmd, "set_mute") == 0 && n == 2) {

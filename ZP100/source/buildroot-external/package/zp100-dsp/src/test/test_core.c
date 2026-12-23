@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "zp100_dsp_core.h"
+#include "zp100_dsp_eq_code.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -171,6 +172,25 @@ static size_t make_fw(u8 *buf, int bad)
 	for (i = 0; i < ZDSP_VOL_TABLE; i++) o = put16(buf, o, (u16)(0x7000 - i * 100));
 	for (i = 0; i < ZDSP_LOUD_TABLE; i++) o = put16(buf, o, (u16)(0x100 + i));
 	for (i = 0; i < ZDSP_LOUD_TABLE; i++) o = put16(buf, o, (u16)(0x200 + i));
+	return o;
+}
+
+/* Bare code stream with the stock words the EQ patch checks. bad: 1 = wrong
+ * hook word, 2 = a section inside the EQ region. */
+static size_t make_eq_fw(u8 *buf, int bad)
+{
+	size_t o = 0;
+	u16 i;
+
+	o = put16(buf, o, 8); o = put16(buf, o, 0x301e);
+	o = put16(buf, o, 0xf274); o = put16(buf, o, 0x32ed); o = put16(buf, o, 0xf020); o = put16(buf, o, 0x27f8);
+	o = put16(buf, o, bad == 1 ? 0x7624 : ZDSP_EQ_HOOK_W0); o = put16(buf, o, ZDSP_EQ_HOOK_W1);
+	o = put16(buf, o, 0x7624); o = put16(buf, o, 0x26fc);
+	o = put16(buf, o, 4); o = put16(buf, o, 0x32ad);
+	o = put16(buf, o, ZDSP_EQ_BIQUAD_W0); o = put16(buf, o, ZDSP_EQ_BIQUAD_W1); o = put16(buf, o, 0x69f8); o = put16(buf, o, 0x0001);
+	if (bad == 2) { o = put16(buf, o, 4); o = put16(buf, o, 0x0340); for (i = 0; i < 4; i++) o = put16(buf, o, 0x1111); }
+	o = put16(buf, o, 1); o = put16(buf, o, 0x7f); o = put16(buf, o, 0x2900);
+	o = put16(buf, o, 0);
 	return o;
 }
 
@@ -359,6 +379,87 @@ int main(int argc, char **argv)
 		CHECK(zdsp_load(&z2, &fw) == -ENODEV, "dead bus not detected");
 	}
 
+	/* --- band EQ patch --- */
+	{
+		static u8 eqfw[256];
+		static const s16 flat[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS] = {
+			{ 16384, -32000, 15700, 32000, -15700 }, { 1, 2, 3, 4, 5 }, { 6, 7, 8, 9, 10 },
+			{ 11, 12, 13, 14, 15 }, { 16, 17, 18, 19, 20 } };
+		u8 on[ZDSP_EQ_BANDS] = { 1, 0, 1, 0, 0 }, none[ZDSP_EQ_BANDS] = { 0 };
+		struct zdsp z3;
+		struct zdsp_fw efw;
+		size_t elen;
+		unsigned int k;
+		int bad;
+
+		for (bad = 1; bad <= 2; bad++) {
+			elen = make_eq_fw(eqfw, bad);
+			CHECK(zdsp_fw_parse(eqfw, elen, &efw, err, sizeof(err)) == 0, "eq fw parse: %s", err);
+			CHECK(!zdsp_eq_patch_ok(&efw), "eq patch accepted a bad firmware (%d)", bad);
+			sim_reset();
+			zdsp_init(&z3, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+			z3.eq_patch = 1;
+			CHECK(boot(&z3, &efw) == 0 && !z3.eq_installed, "eq installed on a bad firmware (%d)", bad);
+			CHECK(bad != 1 || (S.mem[ZDSP_EQ_HOOK] == 0x7624 && S.mem[ZDSP_EQ_CODE_ADDR] == 0),
+			      "bad firmware was patched");
+		}
+
+		elen = make_eq_fw(eqfw, 0);
+		CHECK(zdsp_fw_parse(eqfw, elen, &efw, err, sizeof(err)) == 0, "eq fw parse: %s", err);
+		CHECK(zdsp_eq_patch_ok(&efw), "eq patch refused the matching firmware");
+
+		/* Off: the stock words load unchanged. */
+		sim_reset();
+		zdsp_init(&z3, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+		CHECK(boot(&z3, &efw) == 0 && !z3.eq_installed, "eq installed with eq_patch 0");
+		CHECK(S.mem[ZDSP_EQ_HOOK] == ZDSP_EQ_HOOK_W0 && S.mem[ZDSP_EQ_HOOK + 1] == ZDSP_EQ_HOOK_W1,
+		      "hook changed with eq_patch 0");
+
+		/* Bands set before boot are written at load. */
+		sim_reset();
+		memset(S.mem + ZDSP_EQ_REGION, 0xa5, 2 * (ZDSP_EQ_REGION_END - ZDSP_EQ_REGION));
+		zdsp_init(&z3, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+		z3.eq_patch = 1;
+		zdsp_set_eq(&z3, on, flat);
+		CHECK(zdsp_eq_stages(&z3) == 0, "stages before boot");
+		CHECK(boot(&z3, &efw) == 0 && z3.eq_installed, "eq not installed");
+		CHECK(S.mem[ZDSP_EQ_HOOK] == 0xf073 && S.mem[ZDSP_EQ_HOOK + 1] == ZDSP_EQ_CODE_ADDR, "hook not patched");
+		CHECK(S.mem[ZDSP_EQ_HOOK + 2] == 0x7624, "word after the hook changed");
+		for (k = 0; k < ARRAY_SIZE(zdsp_eq_code); k++)
+			CHECK(S.mem[ZDSP_EQ_CODE_ADDR + k] == zdsp_eq_code[k], "eq code word %u", k);
+		CHECK(S.mem[ZDSP_EQ_CODE_ADDR + 1] == ZDSP_EQ_SAVE && S.mem[ZDSP_EQ_CODE_ADDR + 3] == ZDSP_EQ_DESC,
+		      "eq code addresses do not match the driver");
+		CHECK(zdsp_eq_stages(&z3) == 4, "stages %d", zdsp_eq_stages(&z3));
+		CHECK(S.mem[ZDSP_EQ_DESC + 0] == ZDSP_EQ_BUF_L && S.mem[ZDSP_EQ_DESC + 1] == ZDSP_EQ_STATE &&
+		      S.mem[ZDSP_EQ_DESC + 2] == ZDSP_EQ_COEF, "stage 0");
+		CHECK(S.mem[ZDSP_EQ_DESC + 3] == ZDSP_EQ_BUF_R && S.mem[ZDSP_EQ_DESC + 4] == ZDSP_EQ_STATE + 8 &&
+		      S.mem[ZDSP_EQ_DESC + 5] == ZDSP_EQ_COEF, "stage 1");
+		CHECK(S.mem[ZDSP_EQ_DESC + 6] == ZDSP_EQ_BUF_L && S.mem[ZDSP_EQ_DESC + 7] == ZDSP_EQ_STATE + 32 &&
+		      S.mem[ZDSP_EQ_DESC + 8] == ZDSP_EQ_COEF + 10, "stage 2 (band 2)");
+		CHECK(S.mem[ZDSP_EQ_DESC + 12] == 0, "end mark");
+		CHECK(S.mem[ZDSP_EQ_COEF] == 16384 && S.mem[ZDSP_EQ_COEF + 1] == (u16)-32000 &&
+		      S.mem[ZDSP_EQ_COEF + 10] == 6 && S.mem[ZDSP_EQ_COEF + 14] == 10, "coefficients");
+		CHECK(S.mem[ZDSP_EQ_STATE] == 0 && S.mem[ZDSP_EQ_STATE + 39] == 0, "state cleared");
+		CHECK(ZDSP_EQ_STATE + 16 * ZDSP_EQ_BANDS <= ZDSP_EQ_CODE_ADDR &&
+		      ZDSP_EQ_DESC + 3 * ZDSP_EQ_STAGES + 1 <= ZDSP_EQ_COEF &&
+		      ZDSP_EQ_COEF + ZDSP_EQ_COEFS * ZDSP_EQ_BANDS <= ZDSP_EQ_STATE, "EQ layout overlaps");
+
+		/* Live change, then all off. */
+		on[0] = 0; on[4] = 1;
+		zdsp_set_eq(&z3, on, flat);
+		CHECK(zdsp_eq_stages(&z3) == 4 && S.mem[ZDSP_EQ_DESC + 1] == ZDSP_EQ_STATE + 32 &&
+		      S.mem[ZDSP_EQ_DESC + 4] == ZDSP_EQ_STATE + 40 && S.mem[ZDSP_EQ_DESC + 7] == ZDSP_EQ_STATE + 64 &&
+		      S.mem[ZDSP_EQ_DESC + 12] == 0, "live change");
+		zdsp_set_eq(&z3, none, flat);
+		CHECK(zdsp_eq_stages(&z3) == 0 && S.mem[ZDSP_EQ_DESC] == 0, "all bands off");
+
+		/* A DSP reboot keeps the bands. */
+		zdsp_set_eq(&z3, on, flat);
+		S.booted = 0;
+		CHECK(boot(&z3, &efw) == 0 && zdsp_eq_stages(&z3) == 4 && S.mem[ZDSP_EQ_DESC + 6] == ZDSP_EQ_BUF_L,
+		      "bands after reboot");
+	}
+
 	/* --- real extracted file --- */
 	if (argc > 1) {
 		FILE *f = fopen(argv[1], "rb");
@@ -379,7 +480,10 @@ int main(int argc, char **argv)
 			zdsp_fw_tables(&z, &fw);
 			CHECK(z.have_tables && z.vol_table[0] == 0x7fff && z.vol_table[12] == 0x4000 &&
 			      z.vol_table[192] == 0, "real tables");
+			CHECK(zdsp_eq_patch_ok(&fw), "real file: EQ patch does not match");
+			z.eq_patch = 1;
 			CHECK(boot(&z, &fw) == 0, "real boot in simulator");
+			CHECK(z.eq_installed && S.mem[ZDSP_EQ_HOOK] == 0xf073, "real file: EQ not installed");
 			CHECK(S.mem[0x7f] != 0, "entry vector written");
 			printf("real file: %u sections, %u words, entry 0x%04x\n", fw.sections, fw.load_words, S.mem[0x7f]);
 		}

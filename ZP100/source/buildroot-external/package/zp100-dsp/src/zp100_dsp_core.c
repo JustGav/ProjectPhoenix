@@ -235,12 +235,125 @@ const struct zdsp_cmd zdsp_boot_cmds[3] = {
 	{ ZDSP_CMD_FLUSH, { 0, 0, 0, 0 } },
 };
 
+#include "zp100_dsp_eq_code.h"
+
+int zdsp_fw_word(const struct zdsp_fw *fw, u16 addr, u16 *val)
+{
+	u32 w = 0;
+
+	if (!fw || !fw->code)
+		return 0;
+	for (;;) {
+		u16 cnt = le16_at(fw->code, w), a;
+
+		if (cnt == 0)
+			return 0;
+		a = le16_at(fw->code, w + 1);
+		if (addr >= a && (u32)addr < (u32)a + cnt) {
+			*val = le16_at(fw->code, w + 2 + (addr - a));
+			return 1;
+		}
+		w += 2 + cnt;
+	}
+}
+
+int zdsp_eq_patch_ok(const struct zdsp_fw *fw)
+{
+	u16 v[4];
+	u32 a;
+
+	if (!zdsp_fw_word(fw, ZDSP_EQ_HOOK, &v[0]) || !zdsp_fw_word(fw, ZDSP_EQ_HOOK + 1, &v[1]) ||
+	    !zdsp_fw_word(fw, ZDSP_EQ_BIQUAD, &v[2]) || !zdsp_fw_word(fw, ZDSP_EQ_BIQUAD + 1, &v[3]))
+		return 0;
+	if (v[0] != ZDSP_EQ_HOOK_W0 || v[1] != ZDSP_EQ_HOOK_W1 ||
+	    v[2] != ZDSP_EQ_BIQUAD_W0 || v[3] != ZDSP_EQ_BIQUAD_W1)
+		return 0;
+	/* The firmware must not load anything of its own where the EQ lives. */
+	for (a = ZDSP_EQ_REGION; a < ZDSP_EQ_REGION_END; a++)
+		if (zdsp_fw_word(fw, (u16)a, &v[0]))
+			return 0;
+	return ZDSP_EQ_CODE_ADDR + ARRAY_SIZE(zdsp_eq_code) <= ZDSP_EQ_REGION_END;
+}
+
+int zdsp_eq_stages(const struct zdsp *z)
+{
+	int b, n = 0;
+
+	if (!z->eq_installed)
+		return 0;
+	for (b = 0; b < ZDSP_EQ_BANDS; b++)
+		n += z->eq_on[b] ? 2 : 0;
+	return n;
+}
+
+/*
+ * Write the stage table, coefficients and fresh state. The DSP may run a
+ * block meanwhile: the table is cut to "no stages" first and the first entry
+ * is written last, so it never runs a stage half written.
+ */
+static void eq_write(struct zdsp *z)
+{
+	u16 desc[3 * ZDSP_EQ_STAGES + 1], zero[8] = { 0 };
+	int b, n = 0;
+
+	if (!z->eq_installed)
+		return;
+	zdsp_poke(z, ZDSP_EQ_DESC, 0);
+	for (b = 0; b < ZDSP_EQ_BANDS; b++) {
+		u16 c[ZDSP_EQ_COEFS];
+		int k, ch;
+
+		if (!z->eq_on[b])
+			continue;
+		for (k = 0; k < ZDSP_EQ_COEFS; k++)
+			c[k] = (u16)z->eq_coef[b][k];
+		zdsp_write(z, ZDSP_EQ_COEF + ZDSP_EQ_COEFS * b, c, ZDSP_EQ_COEFS);
+		for (ch = 0; ch < 2; ch++) {
+			u16 st = ZDSP_EQ_STATE + 16 * b + 8 * ch;
+
+			zdsp_write(z, st, zero, 8);
+			desc[3 * n] = ch ? ZDSP_EQ_BUF_R : ZDSP_EQ_BUF_L;
+			desc[3 * n + 1] = st;
+			desc[3 * n + 2] = ZDSP_EQ_COEF + ZDSP_EQ_COEFS * b;
+			n++;
+		}
+	}
+	desc[3 * n] = 0;
+	if (n == 0)
+		return;
+	zdsp_write(z, ZDSP_EQ_DESC + 1, desc + 1, 3 * n);	/* entry 0's state on, and the end mark */
+	zdsp_poke(z, ZDSP_EQ_DESC, desc[0]);
+}
+
+void zdsp_set_eq(struct zdsp *z, const u8 on[ZDSP_EQ_BANDS],
+		 const s16 coef[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS])
+{
+	int b, k;
+
+	for (b = 0; b < ZDSP_EQ_BANDS; b++) {
+		z->eq_on[b] = on[b] ? 1 : 0;
+		for (k = 0; k < ZDSP_EQ_COEFS; k++)
+			z->eq_coef[b][k] = coef[b][k];
+	}
+	eq_write(z);
+}
+
+/* EQ region: our code, an empty stage table and zeroed state. */
+static void eq_install_region(struct zdsp *z)
+{
+	u16 zero[ZDSP_EQ_REGION_END - ZDSP_EQ_REGION];
+
+	memset(zero, 0, sizeof(zero));
+	zdsp_write(z, ZDSP_EQ_REGION, zero, ZDSP_EQ_CODE_ADDR - ZDSP_EQ_REGION);
+	zdsp_write(z, ZDSP_EQ_CODE_ADDR, zdsp_eq_code, ARRAY_SIZE(zdsp_eq_code));
+}
+
 int zdsp_load(struct zdsp *z, const struct zdsp_fw *fw)
 {
 	u16 blk[ZDSP_PARAM_WORDS], back[ZDSP_PARAM_WORDS];
 	u16 sec[64];
 	u32 w = 0;
-	int i;
+	int i, patch, hooked = 0;
 
 	z->wr(z->hw, ZDSP_HPIC, ZDSP_HPIC_BOOT);
 
@@ -271,6 +384,10 @@ int zdsp_load(struct zdsp *z, const struct zdsp_fw *fw)
 
 	if (!fw || !fw->code)
 		return -EINVAL;
+	z->eq_installed = 0;
+	patch = z->eq_patch && zdsp_eq_patch_ok(fw);
+	if (patch)
+		eq_install_region(z);	/* before the stream: its last word starts the DSP */
 	for (;;) {
 		u16 cnt = le16_at(fw->code, w), addr;
 		u32 done = 0;
@@ -286,8 +403,18 @@ int zdsp_load(struct zdsp *z, const struct zdsp_fw *fw)
 
 			if (n > 64)
 				n = 64;
-			for (k = 0; k < n; k++)
+			for (k = 0; k < n; k++) {
+				u32 at = addr + done + k;
+
 				sec[k] = le16_at(fw->code, w + done + k);
+				if (patch && at == ZDSP_EQ_HOOK) {
+					sec[k] = 0xf073;	/* b EQ code */
+					hooked++;
+				} else if (patch && at == ZDSP_EQ_HOOK + 1) {
+					sec[k] = ZDSP_EQ_CODE_ADDR;
+					hooked++;
+				}
+			}
 			for (k = 0; k < n; k++)
 				z->wr(z->hw, ZDSP_HPID_INC, sec[k]);
 			done += n;
@@ -296,6 +423,8 @@ int zdsp_load(struct zdsp *z, const struct zdsp_fw *fw)
 	}
 	for (i = 0; i < ZDSP_PARAM_WORDS; i++)
 		z->params[i] = back[i];
+	z->eq_installed = (hooked == 2);
+	eq_write(z);	/* bands set before this boot */
 	return 0;
 }
 

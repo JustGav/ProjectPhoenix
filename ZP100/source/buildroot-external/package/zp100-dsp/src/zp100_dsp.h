@@ -39,6 +39,21 @@ struct zp100_dsp_cmd {
 	int32_t result;		/* word 0x405 after completion */
 };
 
+/*
+ * Band EQ (our addition to the stock DSP program, see zp100_dsp_eq.s): up to
+ * five biquads run on left and right after the stock bass/treble/loudness.
+ * Coefficients are Q14 (16384 = 1.0) for y = b0 x + b1 x1 + b2 x2 - a1 y1 - a2 y2,
+ * given as {b0, b1, b2, -a1, -a2}. Bit n of mask turns band n on. The driver
+ * keeps them across a DSP reboot. EOPNOTSUPP: the running DSP program has no
+ * EQ (the firmware does not match, or the module has eq=0).
+ */
+#define ZP100_DSP_EQ_BANDS	5
+
+struct zp100_dsp_eq {
+	int32_t mask;
+	int16_t coef[ZP100_DSP_EQ_BANDS][5];
+};
+
 #define ZP100_DSP_IOC		'Z'
 #define ZP100_DSP_FLUSH		_IO(ZP100_DSP_IOC, 2)	/* drop queued PCM */
 #define ZP100_DSP_DRAIN		_IO(ZP100_DSP_IOC, 3)	/* wait until played */
@@ -46,6 +61,7 @@ struct zp100_dsp_cmd {
 #define ZP100_DSP_SET_TONE	_IOW(ZP100_DSP_IOC, 15, struct zp100_dsp_tone)
 #define ZP100_DSP_GET_VOLUME	_IOR(ZP100_DSP_IOC, 21, int32_t)
 #define ZP100_DSP_SET_VOLUME	_IOW(ZP100_DSP_IOC, 22, struct zp100_dsp_volume)
+#define ZP100_DSP_SET_EQ	_IOW(ZP100_DSP_IOC, 70, struct zp100_dsp_eq)
 #define ZP100_DSP_RAW_CMD	_IOWR(ZP100_DSP_IOC, 64, struct zp100_dsp_cmd)	/* CAP_SYS_ADMIN */
 
 #endif

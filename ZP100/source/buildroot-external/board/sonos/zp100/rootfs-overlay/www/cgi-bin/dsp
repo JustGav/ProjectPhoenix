@@ -1,6 +1,6 @@
 #!/bin/sh
 # /www/cgi-bin/dsp - Project Phoenix DSP profiles. Saves them, then has zp100d send bass, treble
-# and loudness to the DSP ("dsp_sync"). The DSP has no band EQ or shaper: those are only stored.
+# and loudness to the DSP ("dsp_sync"), and the band EQ (zp100_dsp EQ patch). The shaper is only stored.
 CONF="${DSP_CONF:-/jffs/pp-settings/dsp.conf}"
 PRESETDIR="${DSP_PRESET_DIR:-/jffs/pp-settings/dsp-presets}"
 ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"

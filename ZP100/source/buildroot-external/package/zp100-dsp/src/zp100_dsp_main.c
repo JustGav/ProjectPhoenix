@@ -68,6 +68,10 @@ MODULE_PARM_DESC(poll_ms, "Service interval while audio is queued");
 static int boot_timeout_ms = 1000;
 module_param(boot_timeout_ms, int, 0644);
 
+static bool eq = true;
+module_param(eq, bool, 0444);
+MODULE_PARM_DESC(eq, "Add the band EQ stages to the DSP program (only if the firmware matches)");
+
 static bool close_drain = true;
 module_param(close_drain, bool, 0644);
 MODULE_PARM_DESC(close_drain, "Wait for queued PCM to play when the last writer closes");
@@ -560,6 +564,27 @@ static long zd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&zd.lock);
 		return zd.state == ZD_RUNNING ? zd_send(cmds, n) : 0;
 	}
+	case ZP100_DSP_SET_EQ: {
+		struct zp100_dsp_eq e;
+		u8 on[ZDSP_EQ_BANDS];
+		s16 c[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS];
+		int b, k;
+
+		if (copy_from_user(&e, up, sizeof(e)))
+			return -EFAULT;
+		if (e.mask & ~((1 << ZDSP_EQ_BANDS) - 1))
+			return -EINVAL;
+		for (b = 0; b < ZDSP_EQ_BANDS; b++) {
+			on[b] = (e.mask >> b) & 1;
+			for (k = 0; k < ZDSP_EQ_COEFS; k++)
+				c[b][k] = e.coef[b][k];
+		}
+		mutex_lock(&zd.lock);
+		zdsp_set_eq(&zd.z, on, c);
+		ret = (zd.state == ZD_RUNNING && !zd.z.eq_installed) ? -EOPNOTSUPP : 0;
+		mutex_unlock(&zd.lock);
+		return ret;
+	}
 	case ZP100_DSP_RAW_CMD: {
 		struct zp100_dsp_cmd r;
 		struct zdsp_cmd c;
@@ -629,6 +654,10 @@ static int zd_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "fw_name=%s\n", fw_name);
 	seq_printf(m, "fw_sections=%u\nfw_words=%u\n", zd.sections, zd.load_words);
 	seq_printf(m, "tables=%s\n", zd.z.have_tables ? "stock" : "fallback");
+	seq_printf(m, "eq=%s\neq_stages=%d\n",
+		   zd.z.eq_installed ? "installed" : !eq ? "off" :
+		   zd.state == ZD_RUNNING ? "unsupported" : "pending",
+		   zdsp_eq_stages(&zd.z));
 	seq_printf(m, "irq=%d\nirq_mode=%s\nirq_count=%lu\n", irq,
 		   zd.irq_storm ? "storm_poll" : (zd.irq_on ? (zd.irq_enabled ? "irq" : "irq_idle") : "poll"),
 		   zd.irq_count);
@@ -715,6 +744,7 @@ static int __init zd_init(void)
 		goto err_unmap;
 	}
 	zdsp_init(&zd.z, NULL, zd_rd, zd_wr, zd.ring, ring_size);
+	zd.z.eq_patch = eq;
 	zdsp_fw_tables(&zd.z, NULL);
 
 	ret = misc_register(&zd_misc);
