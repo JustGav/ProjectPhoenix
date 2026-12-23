@@ -88,6 +88,7 @@
 #define RC_R8_VERSION     3
 #define RC_R8_KEYS        15
 #define RC_R8_LED         17   /* 8-step pattern; stock anacapad: 0 off, 1 white, 4 orange */
+#define RC_LED_WHITE      1
 #define RC_LED_ORANGE     4
 #define RC_M16_FAULT      9
 #define RC_M16_THERMAL    10
@@ -464,6 +465,8 @@ static void dsp_restart(int fd, zp100_state_t *s)
 		fprintf(stderr, "zp100d: DSP reboot failed (see /proc/driver/audio/dsp)\n");
 }
 
+static void rc_set_led(int fd, zp100_state_t *s, uint8_t colour);
+
 static void rc_push_mute_and_amp(int fd, zp100_state_t *s, bool eff_mute)
 {
 	uint8_t am = eff_mute ? 1 : 0;
@@ -495,6 +498,8 @@ static void rc_push_mute_and_amp(int fd, zp100_state_t *s, bool eff_mute)
 		 */
 		rc_cmd(fd, s, RC_TGT_M16, RC_M16_CODEC_VOL, ch << 16, 3, NULL);
 	}
+	/* Front LED: solid white while the amp is in standby, solid orange while it is on. */
+	rc_set_led(fd, s, s->amp_power ? RC_LED_ORANGE : RC_LED_WHITE);
 }
 
 /* zpevt_poll: R8 cmd 15 -> [1][keymask lo][keymask hi] while events queue. */
@@ -573,10 +578,9 @@ static void rc_tick(int fd, zp100_state_t *s)
 		rc_query_string(fd, s, RC_TGT_M16, RC_M16_VERSION, s->m16_version, sizeof(s->m16_version));
 		if (!s->m16_connected) return;
 		rc_query_string(fd, s, RC_TGT_R8, RC_R8_VERSION, s->r8_version, sizeof(s->r8_version));
-		/* Fresh link: re-assert amp/mute state and show "up" on the front LED
-		 * (solid orange; the R8 flashes white on its own until told otherwise). */
+		/* Fresh link: re-assert amp/mute state, which also sets the front LED
+		 * (the R8 flashes white on its own until told otherwise). */
 		m16_push_mute_and_amp(fd, s);
-		rc_set_led(fd, s, RC_LED_ORANGE);
 		s->rc_next_keys_ms = s->rc_next_status_ms = s->rc_next_faults_ms = s->rc_next_temp_ms = now;
 		return;
 	}

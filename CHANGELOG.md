@@ -4,6 +4,12 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 A new image needs a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the dashboard's **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.23-1732
+
+Update the `zp100d` app from the dashboard's **Apps** card, or install this image. Only `zp100d` changed, and it includes the 1723 volume fix.
+
+- **The front LED shows the amplifier's state:** solid white while the amp is in standby, solid orange while it is on. Before, it stayed orange all the time.
+
 ## 2026.12.23-1723
 
 **Fixes a speaker that is far too quiet.** Update the `zp100d` app from the dashboard's **Apps** card, or install this image. Only `zp100d` changed.
