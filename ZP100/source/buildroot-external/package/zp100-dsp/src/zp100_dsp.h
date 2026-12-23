@@ -25,7 +25,7 @@
 
 struct zp100_dsp_volume {
 	int32_t vol;		/* stock units: -12 = 0 dB, 0.5 dB steps, 180 = silent */
-	int32_t loudness;	/* passed to the DSP as the 2nd volume argument */
+	int32_t loudness;	/* 2nd volume argument: 1, or 2 = loudness on. Never 0: that turns tone off */
 };
 
 struct zp100_dsp_tone {

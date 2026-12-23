@@ -1,0 +1,73 @@
+#!/bin/sh
+# pp-ethernet - Wi-Fi first. Once Wi-Fi has an address, Ethernet goes down so every
+# connection uses Wi-Fi. Ethernet only comes back while Wi-Fi has no lease (or is turned
+# off), so a wrong Wi-Fi password or a lost access point never leaves the speaker unreachable.
+#
+# pp-ethernet wifi-up     Wi-Fi has a lease: stop eth0's DHCP client, drop its address,
+#                         routes and DNS entries, and take the link down
+# pp-ethernet wifi-down   Wi-Fi has no lease or is off: bring eth0 back if it is down
+# pp-ethernet status      print "eth0 up" or "eth0 down"
+#
+# Called from /usr/share/udhcpc/default.script.d/50-pp-wifi-first and /etc/init.d/S45wifi.
+ETH="${PP_ETH_IFACE:-eth0}"
+RUN="${PP_NET_RUN_DIR:-/var/run}"
+SYS_NET="${PP_SYS_NET:-/sys/class/net}"
+RESOLV="${PP_RESOLV_CONF:-/etc/resolv.conf}"
+IP="${PP_IP_BIN:-ip}"
+IFUP="${PP_IFUP_BIN:-ifup}"
+LOGGER="${PP_LOGGER_BIN:-logger}"
+DHCP_PID="$RUN/udhcpc.$ETH.pid"
+
+log() { "$LOGGER" -t pp-ethernet "$*" >/dev/null 2>&1 || true; }
+
+eth_is_up() {
+	[ -r "$SYS_NET/$ETH/flags" ] || return 1
+	# IFF_UP is bit 0 of the interface flags (e.g. 0x1003 up, 0x1002 down).
+	[ $(( $(cat "$SYS_NET/$ETH/flags") & 1 )) -eq 1 ]
+}
+
+drop_dns() {
+	[ -w "$RESOLV" ] || return 0
+	tmp=$(mktemp) || return 0
+	grep -vE "# $ETH\$" "$RESOLV" > "$tmp"
+	cat "$tmp" > "$RESOLV"
+	rm -f "$tmp"
+}
+
+wifi_up() {
+	[ -d "$SYS_NET/$ETH" ] || return 0
+	eth_is_up || return 0
+	if [ -s "$DHCP_PID" ]; then
+		pid=$(cat "$DHCP_PID")
+		kill "$pid" 2>/dev/null || true
+		# udhcpc runs its deconfig script on the way out, and that sets the link up again:
+		# wait for it to exit (up to 5 s) before taking the link down.
+		n=0
+		while kill -0 "$pid" 2>/dev/null && [ $n -lt 50 ]; do
+			sleep 0.1
+			n=$((n + 1))
+		done
+		rm -f "$DHCP_PID"
+	fi
+	"$IP" addr flush dev "$ETH" >/dev/null 2>&1 || true
+	"$IP" link set "$ETH" down >/dev/null 2>&1 || true
+	drop_dns
+	log "Wi-Fi has an address: $ETH down"
+}
+
+wifi_down() {
+	[ -d "$SYS_NET/$ETH" ] || return 0
+	eth_is_up && return 0
+	log "Wi-Fi has no address: bringing $ETH back"
+	# ifup runs the eth0 stanza in /etc/network/interfaces (MAC from the MDP, then DHCP).
+	# -f because ifupdown still records eth0 as configured. Backgrounded: DHCP can take a while.
+	( "$IFUP" -f "$ETH" >/dev/null 2>&1 & )
+}
+
+case "${1:-}" in
+	wifi-up) wifi_up ;;
+	wifi-down) wifi_down ;;
+	status) if eth_is_up; then echo "$ETH up"; else echo "$ETH down"; fi ;;
+	*) echo "Usage: $0 {wifi-up|wifi-down|status}" >&2; exit 2 ;;
+esac
+exit 0

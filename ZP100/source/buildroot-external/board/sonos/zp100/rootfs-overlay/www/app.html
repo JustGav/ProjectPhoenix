@@ -127,7 +127,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <button id="dspSaveAsBtn" class="sec" type="button">Save As</button>
       <button id="dspDeleteBtn" class="sec" type="button">Delete</button>
     </div>
-    <pre id="dspLog">Profiles are saved now and applied later.</pre>
+    <pre id="dspLog">Bass, treble and loudness apply as you set them. Boosts are limited near full volume. Band EQ and shaper are saved only.</pre>
   </section>
 
 
@@ -809,15 +809,33 @@ $("ssEnable").onchange = async () => {
     $("dspPreset").value = "custom";
   };
 });
-$("dspLoudness").onchange = () => { $("dspPreset").value = "custom"; };
+$("dspLoudness").onchange = async () => {
+  $("dspPreset").value = "custom";
+  const r = await postForm("/cgi-bin/dsp", dspForm());
+  $("dspLog").textContent = dspDone(r, "Loudness " + ($("dspLoudness").checked ? "on" : "off"));
+  if (r.ok) fillDsp(r);
+};
+// "Saved" alone means the DSP was not reachable (driver not loaded, or zp100d down).
+function dspDone(r, what) {
+  return r.ok ? (what + (r.applied ? ", applied to the DSP." : ", saved only: the DSP did not answer."))
+              : ("Error: " + (r.error || "save_failed"));
+}
+// Bass and treble go to the DSP as soon as the slider is released (loudness on toggle, above).
+["dspBass","dspTreble"].forEach(id => {
+  $(id).onchange = async () => {
+    const r = await postForm("/cgi-bin/dsp", dspForm());
+    $("dspLog").textContent = dspDone(r, (id === "dspBass" ? "Bass " : "Treble ") + $(id).value);
+    if (r.ok) fillDsp(r);
+  };
+});
 $("dspLoadBtn").onclick = async () => {
   const r = await postForm("/cgi-bin/dsp", {action:"load", name:$("dspPreset").value});
-  $("dspLog").textContent = r.ok ? ("Loaded " + r.preset + ". Saved for later.") : ("Error: " + (r.error || "load_failed"));
+  $("dspLog").textContent = dspDone(r, "Loaded " + r.preset);
   if (r.ok) fillDsp(r);
 };
 $("dspSaveBtn").onclick = async () => {
   const r = await postForm("/cgi-bin/dsp", dspForm());
-  $("dspLog").textContent = r.ok ? "DSP profile saved for later." : ("Error: " + (r.error || "save_failed"));
+  $("dspLog").textContent = dspDone(r, "Profile saved");
   if (r.ok) fillDsp(r);
 };
 $("dspSaveAsBtn").onclick = async () => {

@@ -74,7 +74,7 @@ Every folder has a `SHA256SUMS` file, and `images/release.txt` names the release
 | Classic ESP32 DevKit | 38-pin, ESP32-D0WD (not an S2, S3 or C3). It becomes the JTAG probe |
 | Dupont jumper wires | Female ends for the DevKit; J1008 is an unpopulated footprint, so solder a 2×7 0.1" header or use test hooks |
 | PC | Linux, or Windows with WSL2. Python 3 with `pyserial` and `esptool` |
-| Ethernet | The PC and the speaker on the same wired network during an install |
+| Ethernet | The PC and the speaker on the same wired network during an install, and for the speaker's first start until Wi-Fi is set up |
 
 ![UART and JTAG roles](docs/images/bench-overview-uart-jtag.png)
 
@@ -295,10 +295,31 @@ install0 halted
 
 ### 7.5 After the install
 
-1. Stop the payload server and disconnect the probe from the PC (the wiring can stay).
-2. Power-cycle the speaker. The front LED goes solid when Linux is up.
-3. The speaker takes an address by DHCP on Ethernet. Find it in your router, or watch the UART console.
-4. Open `http://<speaker-address>/` in a browser.
+1. Stop the payload server.
+2. **Disconnect the JTAG lead from J1008 on the speaker.** With the probe attached, the speaker can be held in reset at power-on and never boot. Leave the UART lead on J1000 connected so you can watch the boot.
+3. Keep the speaker's **Ethernet cable plugged in.** A freshly installed speaker has no Wi-Fi settings, so Ethernet is its only network until you set up Wi-Fi ([§8](#8-first-start-and-the-dashboard)).
+4. Power-cycle the speaker and watch the UART console at 38400:
+
+   ```text
+   Section 0 is provisionally good, kernel on partition 0, generation 2
+   Section 1 is provisionally good, kernel on partition 3, generation 1
+   Attempting to boot kernel from partition 0
+   ```
+
+   The console then stays quiet for about two minutes while the kernel unpacks. That is normal. Then you will see:
+
+   ```text
+   udhcpc: lease of 192.168.1.61 obtained from 192.168.1.1
+   ...
+   Starting DSP: no DSP code at /jffs/firmware/zp100-dsp.bin
+   ...
+   sonos-zp100 login:
+   ```
+
+   The address in the `udhcpc: lease` line is the speaker's address. `no DSP code` is expected on a fresh install: see [§11](#11-the-dsp-firmware). The front LED goes solid when Linux is up.
+5. Open `http://<speaker-address>/` in a browser.
+
+If the console stops after `Attempting to boot kernel` for much longer than two minutes, check that the JTAG lead is off J1008, then power-cycle again.
 
 ---
 
@@ -320,6 +341,12 @@ The default dashboard password is **`phoenix`**. Change it straight away in the 
 | **Apps** | Installed app versions, update checks, uploads and reset to factory |
 
 ![Status card](docs/images/status-card.png)
+
+### Set up Wi-Fi
+
+Ethernet is required until Wi-Fi is configured. In the **Wi-Fi** card, scan, pick your network, enter its password and save. Once the speaker has a Wi-Fi address it switches its Ethernet off and runs on Wi-Fi only. Its address changes, so find the new one in your router, or open `http://<speaker-name>.local/`. You can unplug the Ethernet cable then.
+
+If Wi-Fi fails, for example after a wrong password or when the network is out of range, the speaker turns Ethernet back on. Plug the cable back in to reach the dashboard and fix the Wi-Fi settings.
 
 A fresh speaker is named `PP` plus six random digits until you change it. Chromecast, AirPlay and Sonos start switched off. Turning Chromecast or AirPlay on for the first time generates its encryption keys. This takes several minutes, and the speaker is slow until it finishes. The keys are kept, so this happens only once.
 
@@ -380,10 +407,13 @@ The ZP100's TI TMS320VC5402 DSP runs a program and volume tables written by Sono
 
 ```sh
 python3 ZP100/tools/zp100-dsp-extract.py audiodev.o zp100-dsp.bin
-scp zp100-dsp.bin root@<speaker-address>:/jffs/firmware/zp100-dsp.bin
+ssh root@<speaker-address> 'mkdir -p /jffs/firmware && cat > /jffs/firmware/zp100-dsp.bin' < zp100-dsp.bin
+ssh root@<speaker-address> '/etc/init.d/S55dsp start'
 ```
 
-`audiodev.o` is `/modules/audiodev.o` from the stock root filesystem in your NAND backup. Reboot after copying. The DAC & DSP card then shows the DSP as Running and the firmware as Loaded. Without the file, the speaker boots normally but stays silent.
+`audiodev.o` is `/modules/audiodev.o` from the stock root filesystem in your NAND backup. SSH needs your public key in the dashboard's **SSH Access** card first. A fresh install has no `/jffs/firmware` folder, so the command creates it. install0 erases `/jffs`, so copy the file again after every full install.
+
+`Starting DSP: OK` on the console means it worked. While something plays, the DAC & DSP card shows the DSP as Running. When nothing plays, the amplifier goes into standby and the DSP stops with it. It boots again as soon as something plays, with your volume, bass and treble. Without the file, the speaker boots normally but stays silent.
 
 ---
 

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Wi-Fi: apply the saved enable flag after JFFS is mounted. When enabled, run wpa_supplicant
 # on the saved networks (the dashboard scans and connects through it with wpa_cli) and keep a
-# DHCP client on the interface so a connection gets an address.
+# DHCP client on the interface so a connection gets an address. Once Wi-Fi has a lease,
+# Ethernet goes down (see /usr/sbin/pp-ethernet); stopping Wi-Fi brings Ethernet back.
 
 IFACE="${WIFI_IFACE:-wlan0}"
 CONF="${WIFI_SET:-/jffs/pp-settings/wifi.conf}"
@@ -62,6 +63,8 @@ iface_down() {
 	else
 		ifconfig "$IFACE" down >/dev/null 2>&1 || true
 	fi
+	# Wi-Fi first: Ethernet is down while Wi-Fi has a lease. Bring it back now.
+	"${PP_ETHERNET_BIN:-/usr/sbin/pp-ethernet}" wifi-down >/dev/null 2>&1 || true
 }
 
 start() {

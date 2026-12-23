@@ -727,14 +727,83 @@ static int32_t ui_to_dsp_vol(int v)
 	return -12 + ((100 - v) * 6 + 2) / 5;	/* 100 -> 0 dB, 50 -> -30 dB, 1 -> -60 dB */
 }
 
+static void dsp_read_profile(int32_t *bass, int32_t *treble, int32_t *loudness);
+
+/*
+ * The 2nd argument of DSP command 22 is never 0 in stock: anacapad sends 1, or 2
+ * with its loudness flag set. With 0 the DSP's tone and loudness stage stays
+ * off, so bass/treble have no effect.
+ */
 static int dsp_push_volume(const zp100_state_t *s)
 {
-	struct zp100_dsp_volume dv = { ui_to_dsp_vol(s->volume), 0 };
+	int32_t bass, treble, loudness;
+	struct zp100_dsp_volume dv;
+
+	dsp_read_profile(&bass, &treble, &loudness);
+	dv.vol = ui_to_dsp_vol(s->volume);
+	dv.loudness = loudness ? 2 : 1;
 	int fd = open(ZP100_DSP_DEV, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	int rc;
 
 	if (fd < 0) return -1;
 	rc = ioctl(fd, ZP100_DSP_SET_VOLUME, &dv);
+	close(fd);
+	return rc;
+}
+
+/*
+ * Bass and treble, -10..10 (stock DSP command 15). The dashboard writes them to
+ * dsp.conf through /cgi-bin/dsp, which then runs "dsp_sync". The driver keeps
+ * them across a DSP reboot and caps boosts near full volume, as stock does.
+ */
+struct zp100_dsp_tone { int32_t which; int32_t value; };	/* 0 = bass, 1 = treble */
+#define ZP100_DSP_SET_TONE _IOW('Z', 15, struct zp100_dsp_tone)
+
+static const char *dsp_conf_path(void)
+{
+	const char *p = getenv("ZP100D_DSP_CONF");
+	return (p && p[0]) ? p : "/jffs/pp-settings/dsp.conf";
+}
+
+static int32_t clamp_tone(long v)
+{
+	return v < -10 ? -10 : v > 10 ? 10 : (int32_t)v;
+}
+
+/* bass=, treble= and loudness= from dsp.conf; a missing file or line means flat, off. */
+static void dsp_read_profile(int32_t *bass, int32_t *treble, int32_t *loudness)
+{
+	char line[96];
+	FILE *f = fopen(dsp_conf_path(), "r");
+
+	*bass = *treble = *loudness = 0;
+	if (!f) return;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "bass=", 5) == 0)
+			*bass = clamp_tone(strtol(line + 5, NULL, 10));
+		else if (strncmp(line, "treble=", 7) == 0)
+			*treble = clamp_tone(strtol(line + 7, NULL, 10));
+		else if (strncmp(line, "loudness=", 9) == 0)
+			*loudness = strtol(line + 9, NULL, 10) != 0;
+	}
+	fclose(f);
+}
+
+static int dsp_push_tone(int32_t bass, int32_t treble)
+{
+	struct zp100_dsp_tone t;
+	int fd = open(ZP100_DSP_DEV, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	int rc;
+
+	if (fd < 0) return -1;
+	t.which = 0;
+	t.value = bass;
+	rc = ioctl(fd, ZP100_DSP_SET_TONE, &t);
+	if (rc == 0) {
+		t.which = 1;
+		t.value = treble;
+		rc = ioctl(fd, ZP100_DSP_SET_TONE, &t);
+	}
 	close(fd);
 	return rc;
 }
@@ -983,10 +1052,17 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 		return;
 	}
 	if (strcmp(cmd, "dsp_sync") == 0) {
-		if (dsp_push_volume(s) != 0)
-			snprintf(resp, rcap, "{\"ok\":false,\"error\":\"dsp_unavailable\"}\n");
+		/* Volume and tone to the DSP: run by S55dsp after insmod, and by
+		 * /cgi-bin/dsp after it saves bass/treble. */
+		int32_t bass, treble, loudness;
+
+		dsp_read_profile(&bass, &treble, &loudness);
+		if (dsp_push_tone(bass, treble) != 0 || dsp_push_volume(s) != 0)
+			snprintf(resp, rcap, "{\"ok\":false,\"error\":\"dsp_unavailable\",\"bass\":%d,\"treble\":%d,\"loudness\":%d}\n",
+				 (int)bass, (int)treble, (int)loudness);
 		else
-			snprintf(resp, rcap, "{\"ok\":true}\n");
+			snprintf(resp, rcap, "{\"ok\":true,\"bass\":%d,\"treble\":%d,\"loudness\":%d}\n",
+				 (int)bass, (int)treble, (int)loudness);
 		return;
 	}
 	if (strcmp(cmd, "set_mute") == 0 && n == 2) {

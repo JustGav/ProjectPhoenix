@@ -23,9 +23,11 @@ for b in wpa_supplicant udhcpc; do
 	chmod +x "$W/bin/$b"
 done
 printf '#!/bin/sh\nexit 0\n' > "$W/bin/wpa_cli"
-chmod +x "$W/bin/wpa_cli"
+printf '#!/bin/sh\necho "$*" >> "%s/pp-ethernet.args"\n' "$W" > "$W/bin/pp-ethernet"
+chmod +x "$W/bin/wpa_cli" "$W/bin/pp-ethernet"
 
 run() {
+	PP_ETHERNET_BIN="$W/bin/pp-ethernet" \
 	WIFI_SET="$W/wifi.conf" WPA_CONF="$W/wpa.conf" WPA_SUPPLICANT_BIN="$W/bin/wpa_supplicant" \
 	WPA_CLI_BIN="$W/bin/wpa_cli" UDHCPC_BIN="$W/bin/udhcpc" WIFI_RUN_DIR="$W/run" \
 	WIFI_SYS_NET="$W/net" sh "$INIT" "$1"
@@ -55,7 +57,8 @@ pass "start is idempotent"
 run stop >/dev/null
 [ -e "$W/run/wpa_supplicant.wlan0.pid" ] && fail "supplicant pid left after stop"
 [ -e "$W/run/udhcpc.wlan0.pid" ] && fail "DHCP pid left after stop"
-pass "stop ends both"
+grep -qx 'wifi-down' "$W/pp-ethernet.args" 2>/dev/null || fail "stop did not bring Ethernet back"
+pass "stop ends both and brings Ethernet back"
 
 printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n\nnetwork={\n  ssid="HomeNet"\n  psk="secret12"\n}\n' > "$W/wpa.conf"
 run start >/dev/null

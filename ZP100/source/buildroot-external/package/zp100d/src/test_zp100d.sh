@@ -13,7 +13,8 @@ M16_SOCK="$WORKDIR/m16.sock"
 M16_CTL="$WORKDIR/m16-ctl.sock"
 ZP_SOCK="$WORKDIR/zp100d.sock"
 
-"$ZP100D_BIN" --sock "$ZP_SOCK" --m16-unix-listen "$M16_SOCK" &
+printf '# test profile\npreset=custom\nbass=7\ntreble=-25\nloudness=1\n' > "$WORKDIR/dsp.conf"
+ZP100D_DSP_CONF="$WORKDIR/dsp.conf" "$ZP100D_BIN" --sock "$ZP_SOCK" --m16-unix-listen "$M16_SOCK" &
 ZP_PID=$!
 
 cleanup() {
@@ -85,5 +86,10 @@ ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl set_input sendspin)
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] and d["input"]=="sendspin" and d["linein_passthrough"] is False' "$ST"
 ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl set_input optical || true)
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] is False' "$ST"
+
+echo "[dsp] dsp_sync reads bass/treble (clamped to -10..10) and loudness from dsp.conf; no DSP on the host"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl dsp_sync || true)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["bass"]==7 and d["treble"]==-10 and d["loudness"]==1, d' "$ST"
 
 echo "ALL_ZP100D_LIVE_TESTS_PASSED"

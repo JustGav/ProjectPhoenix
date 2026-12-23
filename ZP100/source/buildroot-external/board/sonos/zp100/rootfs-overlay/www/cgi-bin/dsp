@@ -1,7 +1,18 @@
 #!/bin/sh
-# /www/cgi-bin/dsp - Store Project Phoenix DSP profiles for later hardware apply
+# /www/cgi-bin/dsp - Project Phoenix DSP profiles. Saves them, then has zp100d send bass, treble
+# and loudness to the DSP ("dsp_sync"). The DSP has no band EQ or shaper: those are only stored.
 CONF="${DSP_CONF:-/jffs/pp-settings/dsp.conf}"
 PRESETDIR="${DSP_PRESET_DIR:-/jffs/pp-settings/dsp-presets}"
+ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"
+[ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && ZP100D="${PP_APPS_DIR:-/apps}/bin/zp100d"
+ZP_SOCK="${ZP100D_SOCK:-/var/run/zp100d.sock}"
+applied=false
+
+# Send the saved bass/treble/loudness to the DSP through zp100d. applied=true only if it reached the DSP.
+apply_dsp() {
+	r=$("$ZP100D" --sock "$ZP_SOCK" --ctl dsp_sync 2>/dev/null)
+	case "$r" in *'"ok":true'*) applied=true ;; *) applied=false ;; esac
+}
 
 hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
 fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
@@ -196,8 +207,8 @@ emit_status() {
 	loud_json=false
 	[ "$loudness" = "1" ] && loud_json=true
 	hdr "200 OK"
-	printf '{"ok":true,"applied":false,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"eq60":%s,"eq250":%s,"eq1k":%s,"eq4k":%s,"eq12k":%s,"shaper":%s,"presets":["flat","bass","vocal","night","loudness"],"custom":' \
-		"$(json_esc "$preset")" "$bass" "$treble" "$loud_json" \
+	printf '{"ok":true,"applied":%s,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"eq60":%s,"eq250":%s,"eq1k":%s,"eq4k":%s,"eq12k":%s,"shaper":%s,"presets":["flat","bass","vocal","night","loudness"],"custom":' \
+		"$applied" "$(json_esc "$preset")" "$bass" "$treble" "$loud_json" \
 		"$eq60" "$eq250" "$eq1k" "$eq4k" "$eq12k" "$shaper"
 	custom_json
 	printf '}\n'
@@ -241,6 +252,7 @@ POST)
 		save)
 			read_profile_form
 			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			apply_dsp
 			emit_status
 			;;
 		load)
@@ -253,6 +265,7 @@ POST)
 				preset="$name"
 			fi
 			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			apply_dsp
 			emit_status
 			;;
 		save_as)
@@ -264,6 +277,7 @@ POST)
 			mkdir -p "$PRESETDIR"
 			write_profile "$PRESETDIR/$name.conf" || fail "500 Internal Server Error" "config_write_failed"
 			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			apply_dsp
 			emit_status
 			;;
 		delete)

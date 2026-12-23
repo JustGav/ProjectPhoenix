@@ -1,0 +1,9 @@
+#!/bin/sh
+# Wi-Fi first: Ethernet goes down while Wi-Fi holds a lease, and comes back when it loses one.
+# udhcpc's default.script calls this with the event as $1 and the interface in $interface.
+[ "${interface:-}" = "${PP_WIFI_IFACE:-wlan0}" ] || exit 0
+case "${1:-}" in
+	bound|renew) exec "${PP_ETHERNET_BIN:-/usr/sbin/pp-ethernet}" wifi-up ;;
+	leasefail|nak) exec "${PP_ETHERNET_BIN:-/usr/sbin/pp-ethernet}" wifi-down ;;
+esac
+exit 0

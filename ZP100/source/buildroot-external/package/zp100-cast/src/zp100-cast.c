@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "cast_msg.h"
+#include "cast_slots.h"
 #include "priority.h"
 #include "pcm_out.h"
 
@@ -51,6 +52,8 @@
 #define CAST_ID_MAX 64
 #define CAST_URL_MAX 1024
 #define CAST_HANDSHAKE_MS 15000
+/* Senders connected at once: Music Assistant, Home Assistant, a phone, ... */
+#define CAST_MAX_SESSIONS 4
 #define CAST_PATH_MAX 512
 #define CAST_ORDER_MAX 64
 #define CAST_MEDIA_MAX (8 * 1024 * 1024)
@@ -91,6 +94,7 @@ struct session {
 	char sender_id[CAST_MSG_ID_MAX];
 	int connected;
 	int launched;
+	char app_id[32];     /* the app the sender launched; we play its media either way */
 	int media_session;
 	int media_loaded;
 	int playing;
@@ -105,6 +109,7 @@ struct session {
 	pid_t play_pid;
 	int load_req;
 	int load_autoplay;
+	long long last_ms;   /* last message received */
 };
 
 struct tls_state {
@@ -117,7 +122,7 @@ struct tls_state {
 
 static struct daemon_cfg g_cfg;
 static struct tls_state g_tls;
-static struct session g_sess;
+static struct session g_sess[CAST_MAX_SESSIONS];
 static char g_name[CAST_NAME_MAX + 1];
 static char g_id[CAST_ID_MAX + 1];
 static char g_error[128];
@@ -139,6 +144,28 @@ static void logmsg(const char *fmt, ...)
 {
 	va_list ap;
 
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+}
+
+/* CAST_DEBUG=1: log each connection, TLS result and Cast message, with the time. */
+static int g_debug;
+
+static void dbg(const char *fmt, ...)
+{
+	va_list ap;
+	char ts[16];
+	time_t t;
+	struct tm tm;
+
+	if (!g_debug)
+		return;
+	t = time(NULL);
+	localtime_r(&t, &tm);
+	strftime(ts, sizeof ts, "%H:%M:%S", &tm);
+	fprintf(stderr, "%s cast-dbg: ", ts);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -545,8 +572,10 @@ static void release_amp(void)
 	g_saved_mute = -1;
 	g_saved_input[0] = '\0';
 	g_playing = 0;
-	g_sess.playing = 0;
-	g_sess.paused = 0;
+	for (int i = 0; i < CAST_MAX_SESSIONS; i++) {
+		g_sess[i].playing = 0;
+		g_sess[i].paused = 0;
+	}
 	write_status();
 }
 
@@ -830,7 +859,17 @@ static int send_cast(struct session *s, const char *dest, const char *ns,
 	be = htonl((uint32_t)n);
 	memcpy(frame, &be, 4);
 	memcpy(frame + 4, body, n);
-	return ssl_send_all(s, frame, n + 4);
+	if (payload_type == 1)
+		dbg("tx[%d] %s -> %s: <binary %u bytes>", (int)(s - g_sess), ns,
+		    msg.destination_id, (unsigned)bin_len);
+	else
+		dbg("tx[%d] %s -> %s: %.300s", (int)(s - g_sess), ns, msg.destination_id,
+		    msg.payload_utf8);
+	if (ssl_send_all(s, frame, n + 4) != 0) {
+		dbg("tx failed on %s", ns);
+		return -1;
+	}
+	return 0;
 }
 
 static int json_get_type(const char *json, char *out, size_t outsz)
@@ -1168,14 +1207,17 @@ static int send_receiver_status(struct session *s, int request_id)
 		snprintf(json, sizeof json,
 			 "{\"type\":\"RECEIVER_STATUS\",\"requestId\":%d,"
 			 "\"status\":{\"applications\":[{"
-			 "\"appId\":\"%s\",\"displayName\":\"Default Media Receiver\","
+			 "\"appId\":\"%s\",\"displayName\":\"%s\","
 			 "\"sessionId\":\"%s\",\"transportId\":\"%s\","
 			 "\"statusText\":\"Ready To Cast\","
 			 "\"namespaces\":["
 			 "{\"name\":\"%s\"},{\"name\":\"%s\"},{\"name\":\"%s\"}"
 			 "]}],"
 			 "\"volume\":{\"level\":%.3f,\"muted\":%s}}}",
-			 request_id, APP_ID_DMR, s->session_id, s->transport_id,
+			 request_id, s->app_id[0] ? s->app_id : APP_ID_DMR,
+			 strcmp(s->app_id[0] ? s->app_id : APP_ID_DMR, APP_ID_DMR) == 0 ?
+				 "Default Media Receiver" : "Project Phoenix",
+			 s->session_id, s->transport_id,
 			 NS_MEDIA, NS_HEARTBEAT, NS_RECEIVER, s->volume,
 			 s->muted ? "true" : "false");
 	} else {
@@ -2069,11 +2111,29 @@ static void stop_media(struct session *s)
 	release_amp();
 }
 
+/* The session whose LOAD the current media came from. Only it stops the media when it
+ * closes; other senders come and go without touching playback. */
+static int session_owns_media(const struct session *s)
+{
+	return s->load_pid > 0 || s->play_pid > 0 || s->media_loaded || s->playing ||
+	       s->paused;
+}
+
+static struct session *media_owner(void)
+{
+	for (int i = 0; i < CAST_MAX_SESSIONS; i++)
+		if (session_owns_media(&g_sess[i]))
+			return &g_sess[i];
+	return NULL;
+}
+
 static void close_session(struct session *s)
 {
 	if (s->fd < 0)
 		return;
-	stop_media(s);
+	dbg("close session %d", (int)(s - g_sess));
+	if (session_owns_media(s))
+		stop_media(s);
 	mbedtls_ssl_close_notify(&s->ssl);
 	mbedtls_ssl_free(&s->ssl);
 	close(s->fd);
@@ -2109,17 +2169,13 @@ static void handle_receiver(struct session *s, const struct cast_msg *in,
 	if (strcmp(type, "LAUNCH") == 0) {
 		if (json_get_str(in->payload_utf8, "appId", app, sizeof app) != 0)
 			snprintf(app, sizeof app, "%s", APP_ID_DMR);
-		if (strcmp(app, APP_ID_DMR) != 0) {
-			char json[160];
-
-			snprintf(json, sizeof json,
-				 "{\"type\":\"LAUNCH_ERROR\",\"requestId\":%d,"
-				 "\"reason\":\"NOT_FOUND\"}",
-				 req);
-			(void)send_cast(s, s->sender_id, NS_RECEIVER, 0, json, NULL,
-					0);
-			return;
-		}
+		/* Senders launch their own receiver apps (Music Assistant: 46C1A819), which
+		 * still play through the standard media namespace. Answer as that app rather
+		 * than refuse it. An ID that is not plain hex/letters falls back to the DMR. */
+		if (app[0] == '\0' || strspn(app, "0123456789ABCDEFabcdef") != strlen(app))
+			snprintf(app, sizeof app, "%s", APP_ID_DMR);
+		snprintf(s->app_id, sizeof s->app_id, "%s", app);
+		dbg("LAUNCH %s on session %d", s->app_id, (int)(s - g_sess));
 		make_ids(s);
 		s->launched = 1;
 		(void)send_receiver_status(s, req);
@@ -2173,6 +2229,18 @@ static void handle_media(struct session *s, const struct cast_msg *in,
 				 sizeof ctype) != 0)
 			snprintf(ctype, sizeof ctype, "audio/wav");
 		autoplay = json_get_bool(in->payload_utf8, "autoplay", 1);
+		/* One DSP: a LOAD from this sender replaces another sender's media. */
+		for (int i = 0; i < CAST_MAX_SESSIONS; i++) {
+			struct session *o = &g_sess[i];
+
+			if (o == s || !session_owns_media(o))
+				continue;
+			dbg("LOAD on session %d replaces session %d's media",
+			    (int)(s - g_sess), i);
+			stop_media(o);
+			if (o->fd >= 0)
+				(void)send_media_status(o, 0);
+		}
 		stop_media(s);
 		snprintf(s->content_id, sizeof s->content_id, "%s", url);
 		snprintf(s->content_type, sizeof s->content_type, "%s", ctype);
@@ -2241,6 +2309,13 @@ static void handle_message(struct session *s, const struct cast_msg *in)
 	char type[64];
 	int req = 0;
 
+	s->last_ms = now_ms();
+	if (in->payload_type == 1)
+		dbg("rx[%d] %s %s -> %s: <binary %u bytes>", (int)(s - g_sess), in->namespace,
+		    in->source_id, in->destination_id, (unsigned)in->payload_bin_len);
+	else
+		dbg("rx[%d] %s %s -> %s: %.400s", (int)(s - g_sess), in->namespace,
+		    in->source_id, in->destination_id, in->payload_utf8);
 	if (in->source_id[0] != '\0')
 		snprintf(s->sender_id, sizeof s->sender_id, "%s", in->source_id);
 	if (strcmp(in->namespace, NS_DEVICEAUTH) == 0) {
@@ -2278,6 +2353,8 @@ static int session_handshake(struct session *s)
 	s->hs_want_write = 0;
 	if (rc == 0) {
 		s->handshake_done = 1;
+		dbg("TLS handshake done in %lld ms (%s)", now_ms() - s->hs_started_ms,
+		    mbedtls_ssl_get_ciphersuite(&s->ssl));
 		return 0;
 	}
 	if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
@@ -2286,6 +2363,7 @@ static int session_handshake(struct session *s)
 	}
 	if (rc == MBEDTLS_ERR_SSL_WANT_READ)
 		return 1;
+	dbg("TLS handshake failed: -0x%04x", (unsigned)-rc);
 	return -1;
 }
 
@@ -2296,16 +2374,24 @@ static int session_read_frame(struct session *s)
 	uint32_t n;
 	struct cast_msg msg;
 
-	if (ssl_recv_all(s, hdr, 4) != 0)
+	if (ssl_recv_all(s, hdr, 4) != 0) {
+		dbg("read: peer closed or TLS error (header)");
 		return -1;
+	}
 	n = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
 	    ((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
-	if (n == 0 || n > CAST_FRAME_MAX)
+	if (n == 0 || n > CAST_FRAME_MAX) {
+		dbg("read: bad frame length %u (max %u)", (unsigned)n, (unsigned)CAST_FRAME_MAX);
 		return -1;
-	if (ssl_recv_all(s, body, n) != 0)
+	}
+	if (ssl_recv_all(s, body, n) != 0) {
+		dbg("read: peer closed or TLS error (%u-byte body)", (unsigned)n);
 		return -1;
-	if (cast_msg_decode(body, n, &msg) != 0)
+	}
+	if (cast_msg_decode(body, n, &msg) != 0) {
+		dbg("read: could not decode %u-byte message", (unsigned)n);
 		return -1;
+	}
 	handle_message(s, &msg);
 	return 0;
 }
@@ -2339,37 +2425,55 @@ static int listen_tls(void)
 static void accept_client(void)
 {
 	int fd;
+	int slot;
+	int evict;
 	struct sockaddr_in addr;
 	socklen_t alen = sizeof addr;
+	struct cast_slot_info info[CAST_MAX_SESSIONS];
+	struct session *s;
+	char ip[INET_ADDRSTRLEN];
 
 	fd = accept(g_listen_fd, (struct sockaddr *)&addr, &alen);
 	if (fd < 0)
 		return;
-	/* Senders such as Chrome open connections in pairs and retry quickly.
-	 * Replacing a session mid-handshake threw away a 2 s RSA operation every
-	 * time and never finished one, pinning the CPU. Let the handshake in
-	 * progress complete (or time out) and turn the newcomer away. */
-	if (g_sess.fd >= 0 && !g_sess.handshake_done &&
-	    now_ms() - g_sess.hs_started_ms < CAST_HANDSHAKE_MS) {
+	inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof ip);
+	for (int i = 0; i < CAST_MAX_SESSIONS; i++) {
+		info[i].in_use = g_sess[i].fd >= 0;
+		info[i].handshaking = g_sess[i].fd >= 0 && !g_sess[i].handshake_done;
+		info[i].owns_media = session_owns_media(&g_sess[i]);
+		info[i].since_ms = info[i].handshaking ? g_sess[i].hs_started_ms :
+							 g_sess[i].last_ms;
+	}
+	/* Senders such as Chrome open connections in pairs and retry quickly; a 2 s RSA
+	 * handshake is let finish before another starts. See cast_slots.h. */
+	slot = cast_pick_slot(info, CAST_MAX_SESSIONS, now_ms(), CAST_HANDSHAKE_MS, &evict);
+	if (slot == CAST_SLOT_TURN_AWAY) {
+		dbg("accept %s:%u turned away (handshake in progress or all slots busy)", ip,
+		    (unsigned)ntohs(addr.sin_port));
 		close(fd);
 		return;
 	}
-	if (g_sess.fd >= 0)
-		close_session(&g_sess);
+	s = &g_sess[slot];
+	if (evict) {
+		dbg("slots full: closing idle session %d", slot);
+		close_session(s);
+	}
+	dbg("accept %s:%u into session %d", ip, (unsigned)ntohs(addr.sin_port), slot);
 	fcntl(fd, F_SETFL, O_NONBLOCK);
-	memset(&g_sess, 0, sizeof g_sess);
-	g_sess.fd = fd;
-	g_sess.hs_started_ms = now_ms();
-	g_sess.volume = 1.0;
-	snprintf(g_sess.sender_id, sizeof g_sess.sender_id, "sender-0");
-	mbedtls_ssl_init(&g_sess.ssl);
-	if (mbedtls_ssl_setup(&g_sess.ssl, &g_tls.conf) != 0) {
+	memset(s, 0, sizeof *s);
+	s->fd = fd;
+	s->hs_started_ms = now_ms();
+	s->last_ms = s->hs_started_ms;
+	s->volume = 1.0;
+	snprintf(s->sender_id, sizeof s->sender_id, "sender-0");
+	mbedtls_ssl_init(&s->ssl);
+	if (mbedtls_ssl_setup(&s->ssl, &g_tls.conf) != 0) {
+		mbedtls_ssl_free(&s->ssl);
 		close(fd);
-		g_sess.fd = -1;
+		s->fd = -1;
 		return;
 	}
-	mbedtls_ssl_set_bio(&g_sess.ssl, &g_sess.fd, mbedtls_net_send,
-			    mbedtls_net_recv, NULL);
+	mbedtls_ssl_set_bio(&s->ssl, &s->fd, mbedtls_net_send, mbedtls_net_recv, NULL);
 }
 
 static void load_paths(void)
@@ -2424,6 +2528,7 @@ int main(int argc, char **argv)
 	FILE *pf;
 
 	load_paths();
+	g_debug = env_or("CAST_DEBUG", "0")[0] == '1';
 	if (argc == 3 && strcmp(argv[1], "--fetch") == 0) {
 		if (tls_init_rng() != 0)
 			return 1;
@@ -2443,7 +2548,8 @@ int main(int argc, char **argv)
 	g_playing = 0;
 	g_amp = 0;
 	g_status_running = 0;
-	g_sess.fd = -1;
+	for (int i = 0; i < CAST_MAX_SESSIONS; i++)
+		g_sess[i].fd = -1;
 	g_saved_mute = -1;
 	g_saved_input[0] = '\0';
 
@@ -2498,7 +2604,8 @@ int main(int argc, char **argv)
 	logmsg("zp100-cast listening on %d as %s", g_cfg.port, g_name);
 
 	while (!g_stop) {
-		struct pollfd pfd[2];
+		struct pollfd pfd[1 + CAST_MAX_SESSIONS];
+		int slot_of[1 + CAST_MAX_SESSIONS];
 		int nfds = 1;
 		int rc;
 		char name_now[CAST_NAME_MAX + 1];
@@ -2513,20 +2620,31 @@ int main(int argc, char **argv)
 			(void)write_mdns();
 		}
 
-		finish_load_child(&g_sess);
-		finish_play_child(&g_sess);
-		poll_amp_priority(&g_sess);
+		for (int i = 0; i < CAST_MAX_SESSIONS; i++) {
+			finish_load_child(&g_sess[i]);
+			finish_play_child(&g_sess[i]);
+		}
+		{
+			struct session *owner = media_owner();
+
+			poll_amp_priority(owner != NULL ? owner : &g_sess[0]);
+		}
 
 		pfd[0].fd = g_listen_fd;
 		pfd[0].events = POLLIN;
 		pfd[0].revents = 0;
-		if (g_sess.fd >= 0) {
-			pfd[1].fd = g_sess.fd;
-			pfd[1].events = POLLIN;
-			if (!g_sess.handshake_done && g_sess.hs_want_write)
-				pfd[1].events = POLLOUT;
-			pfd[1].revents = 0;
-			nfds = 2;
+		for (int i = 0; i < CAST_MAX_SESSIONS; i++) {
+			struct session *s = &g_sess[i];
+
+			if (s->fd < 0)
+				continue;
+			pfd[nfds].fd = s->fd;
+			pfd[nfds].events = POLLIN;
+			if (!s->handshake_done && s->hs_want_write)
+				pfd[nfds].events = POLLOUT;
+			pfd[nfds].revents = 0;
+			slot_of[nfds] = i;
+			nfds++;
 		}
 		rc = poll(pfd, (nfds_t)nfds, 500);
 		if (rc < 0) {
@@ -2534,29 +2652,40 @@ int main(int argc, char **argv)
 				continue;
 			break;
 		}
+		for (int k = 1; k < nfds; k++) {
+			struct session *s = &g_sess[slot_of[k]];
+
+			if (s->fd < 0 || s->fd != pfd[k].fd)
+				continue;
+			if (!s->handshake_done &&
+			    now_ms() - s->hs_started_ms >= CAST_HANDSHAKE_MS) {
+				logmsg("handshake timed out");
+				close_session(s);
+			} else if (!s->handshake_done &&
+				   (pfd[k].revents & (POLLIN | POLLOUT | POLLHUP | POLLERR))) {
+				if (session_handshake(s) < 0) {
+					dbg("session %d closed after a failed handshake", slot_of[k]);
+					close_session(s);
+				}
+			} else if (s->handshake_done &&
+				   (pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) {
+				if (session_read_frame(s) != 0) {
+					dbg("session %d closed after a read error", slot_of[k]);
+					close_session(s);
+				}
+			}
+		}
+		/* After the sessions: a newcomer may close an idle one. */
 		if (pfd[0].revents & POLLIN)
 			accept_client();
-		if (g_sess.fd >= 0 && !g_sess.handshake_done &&
-		    now_ms() - g_sess.hs_started_ms >= CAST_HANDSHAKE_MS) {
-			logmsg("handshake timed out");
-			close_session(&g_sess);
-		} else if (g_sess.fd >= 0 && !g_sess.handshake_done && nfds == 2 &&
-			   (pfd[1].revents & (POLLIN | POLLOUT | POLLHUP | POLLERR))) {
-			int hs = session_handshake(&g_sess);
-
-			if (hs < 0)
-				close_session(&g_sess);
-		} else if (g_sess.fd >= 0 && nfds == 2 &&
-			   (pfd[1].revents & (POLLIN | POLLHUP | POLLERR))) {
-			if (session_read_frame(&g_sess) != 0)
-				close_session(&g_sess);
-		}
 	}
 
-	if (g_sess.fd >= 0)
-		close_session(&g_sess);
-	else
-		stop_media(&g_sess);
+	for (int i = 0; i < CAST_MAX_SESSIONS; i++) {
+		if (g_sess[i].fd >= 0)
+			close_session(&g_sess[i]);
+		else if (session_owns_media(&g_sess[i]))
+			stop_media(&g_sess[i]);
+	}
 	release_amp();
 	remove_mdns();
 	g_status_running = 0;

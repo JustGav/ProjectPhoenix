@@ -1,5 +1,6 @@
 #!/bin/sh
-# Host test for /www/cgi-bin/dsp: defaults, save, presets, custom profiles.
+# Host test for /www/cgi-bin/dsp: defaults, save, presets, custom profiles, and the zp100d
+# dsp_sync call that sends bass/treble to the DSP.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
@@ -10,6 +11,15 @@ mkdir -p "$WORKDIR"
 
 CONF="$WORKDIR/dsp.conf"
 PRESETS="$WORKDIR/dsp-presets"
+
+FAKE_ZP="$WORKDIR/zp100d"
+# Fake zp100d: records its arguments; answers ok unless $WORKDIR/dsp-down exists.
+cat > "$FAKE_ZP" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORKDIR/zp100d.args"
+if [ -e "$WORKDIR/dsp-down" ]; then echo '{"ok":false,"error":"dsp_unavailable"}'; else echo '{"ok":true}'; fi
+EOF
+chmod +x "$FAKE_ZP"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
@@ -26,12 +36,12 @@ run_cgi() {
 	if [ -n "$body" ]; then
 		printf '%s' "$body" | REQUEST_METHOD="$method" CONTENT_LENGTH="$len" \
 			HTTP_HOST="zp100.test" HTTP_ORIGIN="$origin" \
-			DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" \
+			DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" ZP100D_BIN="$FAKE_ZP" ZP100D_SOCK="$WORKDIR/zp.sock" \
 			"$CGI"
 	else
 		REQUEST_METHOD="$method" CONTENT_LENGTH=0 \
 			HTTP_HOST="zp100.test" HTTP_ORIGIN="$origin" \
-			DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" \
+			DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" ZP100D_BIN="$FAKE_ZP" ZP100D_SOCK="$WORKDIR/zp.sock" \
 			"$CGI"
 	fi
 }
@@ -57,7 +67,17 @@ grep -q '^treble=-2$' "$CONF" || fail "saved treble"
 grep -q '^loudness=1$' "$CONF" || fail "saved loudness"
 grep -q '^eq60=4$' "$CONF" || fail "saved eq60"
 grep -q '^shaper=25$' "$CONF" || fail "saved shaper"
-pass "POST save"
+printf '%s\n' "$out" | grep -q '"applied":true' || fail "save should report applied: $out"
+grep -qx -- "--sock $WORKDIR/zp.sock --ctl dsp_sync" "$WORKDIR/zp100d.args" || fail "zp100d dsp_sync not run: $(cat "$WORKDIR/zp100d.args")"
+pass "POST save applies through zp100d dsp_sync"
+
+touch "$WORKDIR/dsp-down"
+out=$(run_cgi POST "$body")
+printf '%s\n' "$out" | grep -q '"ok":true' || fail "save with DSP down not ok: $out"
+printf '%s\n' "$out" | grep -q '"applied":false' || fail "DSP down should report applied false: $out"
+grep -q '^bass=3$' "$CONF" || fail "save with DSP down lost the profile"
+rm -f "$WORKDIR/dsp-down"
+pass "DSP down: profile saved, applied false"
 
 out=$(run_cgi GET)
 printf '%s\n' "$out" | grep -q '"bass":3' || fail "GET saved bass: $out"
@@ -68,6 +88,7 @@ pass "GET saved values"
 out=$(run_cgi POST 'action=load&name=bass')
 printf '%s\n' "$out" | grep -q '"ok":true' || fail "load bass preset not ok: $out"
 printf '%s\n' "$out" | grep -q '"preset":"bass"' || fail "load bass preset name: $out"
+printf '%s\n' "$out" | grep -q '"applied":true' || fail "load should apply: $out"
 grep -q '^preset=bass$' "$CONF" || fail "bass preset not written"
 pass "load built-in preset"
 
