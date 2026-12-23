@@ -1,0 +1,7 @@
+config BR2_PACKAGE_ZP100_AIRPLAY
+	bool "zp100-airplay (Project Phoenix AirPlay 1 audio receiver)"
+	depends on BR2_PACKAGE_MBEDTLS
+	help
+	  Native AirPlay 1 receiver for the Sonos ZP100. Listens on RTSP
+	  port 5000, advertises _airplay._tcp and _raop._tcp while enabled,
+	  and plays RTP audio. No Apple private keys.

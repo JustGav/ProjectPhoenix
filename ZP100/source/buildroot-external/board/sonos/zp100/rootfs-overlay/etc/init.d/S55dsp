@@ -1,0 +1,75 @@
+#!/bin/sh
+# /etc/init.d/S55dsp - boot the TI TMS320VC5402 DSP and load zp100_dsp.ko
+#
+# The DSP code is Sonos code and is not part of this image. Extract it from
+# your unit's own stock audiodev.o with tools/zp100-dsp-extract.py and copy
+# it to /jffs/firmware/zp100-dsp.bin. Without it this script does nothing
+# and the receivers keep their null sink.
+#
+# zp100d owns the M16 link, and the M16 holds the DSP reset line, so the
+# DSP is reset (M16 cmd 19) and enabled (cmd 20) through zp100d first.
+
+FW_DIR="${ZP100_DSP_FW_DIR:-/jffs/firmware}"
+FW="$FW_DIR/zp100-dsp.bin"
+CTL="/usr/sbin/zp100d --ctl"
+[ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && CTL="${PP_APPS_DIR:-/apps}/bin/zp100d --ctl"
+DSP_ARGS="${ZP100_DSP_ARGS:-}"
+
+find_module() {
+	find "/lib/modules/$(uname -r)" -name zp100_dsp.ko 2>/dev/null | head -n 1
+}
+
+start() {
+	printf "Starting DSP: "
+	if [ -e /dev/dsp_dev ]; then
+		echo "already running"
+		return 0
+	fi
+	if [ ! -f "$FW" ]; then
+		echo "no DSP code at $FW (see tools/zp100-dsp-extract.py)"
+		return 0
+	fi
+	mod="${ZP100_DSP_MODULE:-$(find_module)}"
+	if [ -z "$mod" ]; then
+		echo "zp100_dsp.ko missing"
+		return 0
+	fi
+	i=0
+	while [ $i -lt 20 ]; do
+		$CTL status 2>/dev/null | grep -q '"m16_connected":true' && break
+		i=$((i + 1))
+		sleep 1
+	done
+	$CTL dsp_power 0 >/dev/null 2>&1
+	usleep 20000
+	if ! $CTL dsp_power 1 2>/dev/null | grep -q '"ok":true'; then
+		echo "FAIL (M16 did not enable the DSP)"
+		return 1
+	fi
+	usleep 5000
+	echo -n "$FW_DIR" > /sys/module/firmware_class/parameters/path
+	# shellcheck disable=SC2086
+	insmod "$mod" $DSP_ARGS || { echo "FAIL (insmod)"; return 1; }
+	$CTL dsp_sync >/dev/null 2>&1
+	state=$(sed -n 's/^state=//p' /proc/driver/audio/dsp 2>/dev/null)
+	if [ "$state" = "running" ]; then
+		echo "OK"
+	else
+		echo "FAIL ($(sed -n 's/^last_error=//p' /proc/driver/audio/dsp 2>/dev/null))"
+		return 1
+	fi
+}
+
+stop() {
+	printf "Stopping DSP: "
+	rmmod zp100_dsp 2>/dev/null
+	$CTL dsp_power 0 >/dev/null 2>&1
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

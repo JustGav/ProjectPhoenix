@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Host test for the ZP100 DSP protocol core against a simulated DSP.
+ *
+ * The simulator models the C54x HPI-8 (HPIA pre-increment on writes,
+ * post-increment on reads), HPI boot (writing 0x7f starts the DSP, which then
+ * writes 9 to 0x406), the mailbox (DSPINT -> 0x400 |= 0x80, result in 0x405)
+ * and a DSP that plays output-queue chunks at a limited rate and answers
+ * each with a 0x81 result entry, as the stock firmware does.
+ *
+ *   test_core [zp100-dsp.bin]   optional real file from zp100-dsp-extract.py
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "zp100_dsp_core.h"
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* ---------- simulated DSP ---------- */
+static struct {
+	u16 mem[65536];
+	u16 hpia, hpic;
+	int boot_pending, booted;
+	u16 cmdlog[64][5];
+	int ncmd;
+	u8 *played;
+	size_t nplayed, cap;
+	int chunk_errors;
+} S;
+
+static u16 sim_rd(void *hw, unsigned int reg)
+{
+	u16 v;
+
+	(void)hw;
+	switch (reg) {
+	case ZDSP_HPID_INC: v = S.mem[S.hpia]; S.hpia++; return v;
+	case ZDSP_HPID: return S.mem[S.hpia];
+	case ZDSP_HPIA: return S.hpia;
+	default: return S.hpic;
+	}
+}
+
+/* A DSP held in reset: the bus floats high. */
+static u16 dead_rd(void *hw, unsigned int reg)
+{
+	(void)hw;
+	(void)reg;
+	return 0xffff;
+}
+
+static void sim_wr(void *hw, unsigned int reg, u16 v)
+{
+	(void)hw;
+	switch (reg) {
+	case ZDSP_HPIA: S.hpia = v; break;
+	case ZDSP_HPID_INC:
+		S.hpia++;
+		S.mem[S.hpia] = v;
+		if (S.hpia == ZDSP_ENTRY_VECTOR && v && !S.booted)
+			S.boot_pending = 1;
+		break;
+	case ZDSP_HPID: S.mem[S.hpia] = v; break;
+	case ZDSP_HPIC:
+		S.hpic = v & 0x0303;
+		if ((v & 0x0004) && S.booted && S.ncmd < 64) {
+			u16 c = S.mem[0x400];
+			int i;
+
+			S.cmdlog[S.ncmd][0] = c;
+			for (i = 0; i < 4; i++)
+				S.cmdlog[S.ncmd][i + 1] = S.mem[0x401 + i];
+			S.ncmd++;
+			S.mem[0x405] = (u16)~c;
+			S.mem[0x400] = c | 0x80;
+		}
+		break;
+	}
+}
+
+static int q_put(u16 q, const u16 e[4])
+{
+	u16 rd = S.mem[q], wr = S.mem[q + 1], m = S.mem[q + 2];
+
+	if (((wr + 1) & m) == rd)
+		return -1;
+	memcpy(&S.mem[q + 3 + (wr & m) * 4], e, 8);
+	S.mem[q + 1] = (wr + 1) & m;
+	return 0;
+}
+
+/* Play up to budget words of queued output. */
+static void sim_step(unsigned int budget)
+{
+	u16 q, qr, sp, ep;
+
+	if (S.boot_pending) {
+		S.boot_pending = 0;
+		S.booted = 1;
+		S.mem[ZDSP_SYS_FLAG] = ZDSP_SYS_READY;
+	}
+	if (!S.booted)
+		return;
+	q = S.mem[0x40c];
+	qr = S.mem[0x40d];
+	sp = S.mem[0x410];
+	ep = S.mem[0x411];
+	while (S.mem[q] != S.mem[q + 1]) {
+		u16 m = S.mem[q + 2], rd = S.mem[q];
+		u16 *e = &S.mem[q + 3 + (rd & m) * 4];
+		u16 res[4] = { ZDSP_ENT_OUT_DONE, e[1], e[2], 0 };
+		unsigned int words = e[2] / 2, i;
+
+		if (words > budget)
+			break;
+		if (e[0] != ZDSP_ENT_OUT || e[1] < sp || e[1] + words > ep || e[2] > ZDSP_CHUNK_MAX || (e[2] & 1))
+			S.chunk_errors++;
+		if (S.nplayed + e[2] > S.cap) {
+			S.cap = (S.nplayed + e[2]) * 2;
+			S.played = realloc(S.played, S.cap);
+		}
+		for (i = 0; i < words; i++) {
+			S.played[S.nplayed++] = S.mem[e[1] + i] & 0xff;
+			S.played[S.nplayed++] = S.mem[e[1] + i] >> 8;
+		}
+		if (q_put(qr, res) != 0)
+			break;
+		S.mem[q] = (rd + 1) & m;
+		budget -= words;
+	}
+}
+
+static void sim_reset(void)
+{
+	free(S.played);
+	memset(&S, 0, sizeof(S));
+}
+
+/* ---------- helpers ---------- */
+static size_t put16(u8 *p, size_t off, u16 v)
+{
+	p[off] = v & 0xff;
+	p[off + 1] = v >> 8;
+	return off + 2;
+}
+
+/* Synthetic firmware: sections at 0x80 (10), 0x2900 (300), 0x7f (1). */
+static size_t make_fw(u8 *buf, int bad)
+{
+	size_t o = 16, cw0;
+	u16 i;
+
+	memcpy(buf, ZDSP_FW_MAGIC, 8);
+	cw0 = o;
+	o = put16(buf, o, 10); o = put16(buf, o, 0x80);
+	for (i = 0; i < 10; i++) o = put16(buf, o, 0x1000 + i);
+	if (bad == 2) { o = put16(buf, o, 4); o = put16(buf, o, 0x500); for (i = 0; i < 4; i++) o = put16(buf, o, i); }
+	o = put16(buf, o, 300); o = put16(buf, o, 0x2900);
+	for (i = 0; i < 300; i++) o = put16(buf, o, 0x5000 + i);
+	if (bad != 1) { o = put16(buf, o, 1); o = put16(buf, o, 0x7f); o = put16(buf, o, 0x2900); }
+	o = put16(buf, o, 0);
+	{
+		u32 cw = (u32)((o - cw0) / 2);
+
+		buf[8] = cw & 0xff; buf[9] = (cw >> 8) & 0xff; buf[10] = 0; buf[11] = 0;
+	}
+	put16(buf, 12, ZDSP_VOL_TABLE);
+	put16(buf, 14, ZDSP_LOUD_TABLE);
+	for (i = 0; i < ZDSP_VOL_TABLE; i++) o = put16(buf, o, (u16)(0x7000 - i * 100));
+	for (i = 0; i < ZDSP_LOUD_TABLE; i++) o = put16(buf, o, (u16)(0x100 + i));
+	for (i = 0; i < ZDSP_LOUD_TABLE; i++) o = put16(buf, o, (u16)(0x200 + i));
+	return o;
+}
+
+static int boot(struct zdsp *z, const struct zdsp_fw *fw)
+{
+	int i, guard;
+
+	if (zdsp_load(z, fw) != 0)
+		return -1;
+	for (guard = 0; guard < 10 && zdsp_sys_flag(z) != ZDSP_SYS_READY; guard++)
+		sim_step(0);
+	if (guard == 10)
+		return -2;
+	for (i = 0; i < 3; i++) {
+		u16 r = 0;
+
+		zdsp_mbox_start(z, &zdsp_boot_cmds[i]);
+		if (!zdsp_mbox_done(z, &r) || r != (u16)~zdsp_boot_cmds[i].cmd)
+			return -3;
+	}
+	return 0;
+}
+
+static u8 ring[16384];
+static u8 fwbuf[8192];
+
+int main(int argc, char **argv)
+{
+	struct zdsp z;
+	struct zdsp_fw fw;
+	char err[64];
+	size_t n;
+	int i;
+
+	/* --- firmware parsing --- */
+	n = make_fw(fwbuf, 0);
+	CHECK(zdsp_fw_parse(fwbuf, n, &fw, err, sizeof(err)) == 0, "parse good: %s", err);
+	CHECK(fw.sections == 3 && fw.load_words == 311, "sections %u words %u", fw.sections, fw.load_words);
+	n = make_fw(fwbuf, 1);
+	CHECK(zdsp_fw_parse(fwbuf, n, &fw, err, sizeof(err)) != 0, "missing entry vector accepted");
+	n = make_fw(fwbuf, 2);
+	CHECK(zdsp_fw_parse(fwbuf, n, &fw, err, sizeof(err)) != 0, "comm-area overlap accepted");
+	n = make_fw(fwbuf, 0);
+	CHECK(zdsp_fw_parse(fwbuf, n - 10, &fw, err, sizeof(err)) != 0, "truncated accepted");
+	CHECK(zdsp_fw_parse(fwbuf + 16, 2 * (10 + 2 + 300 + 2 + 3 + 1), &fw, err, sizeof(err)) == 0,
+	      "bare stream rejected: %s", err);
+
+	/* --- boot --- */
+	sim_reset();
+	zdsp_init(&z, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+	n = make_fw(fwbuf, 0);
+	zdsp_fw_parse(fwbuf, n, &fw, err, sizeof(err));
+	zdsp_fw_tables(&z, &fw);
+	CHECK(z.have_tables && z.vol_table[1] == 0x7000 - 100 && z.kb[60] == 0x200 + 60, "tables");
+	CHECK(boot(&z, &fw) == 0, "boot");
+	CHECK(S.mem[0x40c] == 0x414 && S.mem[0x40d] == 0x457 && S.mem[0x40e] == 0x49a &&
+	      S.mem[0x40f] == 0x4dd && S.mem[0x410] == 0x520 && S.mem[0x411] == 0x1920, "param block");
+	CHECK(S.mem[0x80] == 0x1000 && S.mem[0x89] == 0x1009 && S.mem[0x2900] == 0x5000 &&
+	      S.mem[0x2a2b] == 0x5000 + 299 && S.mem[0x7f] == 0x2900, "code download");
+	CHECK(S.mem[0x416] == 15 && S.mem[0x459] == 15 && S.mem[0x49c] == 15 && S.mem[0x4df] == 15, "queue masks");
+	CHECK(S.ncmd == 3 && S.cmdlog[0][0] == 6 && S.cmdlog[0][1] == 16 && S.cmdlog[0][2] == 0x2800 &&
+	      S.cmdlog[0][3] == 0x1800 && S.cmdlog[1][0] == 4 && S.cmdlog[1][1] == 1 && S.cmdlog[1][2] == 1 &&
+	      S.cmdlog[2][0] == 8, "boot commands");
+	CHECK(S.mem[0x400] == 0, "mailbox cleared after completion");
+	CHECK(zdsp_sys_flag(&z) == 0, "sys flag cleared");
+
+	/* --- volume (stock volume_loudness_table) --- */
+	{
+		struct zdsp_cmd c[3];
+		int nc;
+
+		z.bass = 5; z.treble = -3;
+		nc = zdsp_set_volume(&z, 100, 1, c);
+		CHECK(nc == 3 && c[0].cmd == 15 && c[0].arg[0] == 0 && c[0].arg[1] == 5 &&
+		      c[1].cmd == 15 && c[1].arg[0] == 1 && c[1].arg[1] == (u16)-3, "tone with volume");
+		CHECK(c[2].cmd == 22 && c[2].arg[0] == z.vol_table[112] && c[2].arg[1] == 1 &&
+		      c[2].arg[2] == z.ka[50] && c[2].arg[3] == z.kb[50], "volume command");
+		nc = zdsp_set_volume(&z, 100, 1, c);
+		CHECK(nc == 1 && c[0].cmd == 22, "unchanged tone not resent");
+		nc = zdsp_set_volume(&z, -12, 0, c);	/* full volume: no boost */
+		CHECK(z.max_effect == 0 && nc == 2 && c[0].arg[0] == 0 && c[0].arg[1] == 0 &&
+		      c[1].arg[0] == z.vol_table[0] && c[1].arg[2] == z.ka[0], "max effect at full volume");
+		nc = zdsp_set_volume(&z, 500, 0, c);
+		CHECK(z.vol_idx == 192 && c[nc - 1].arg[0] == z.vol_table[192] && c[nc - 1].arg[2] == z.ka[60], "clamp high");
+		nc = zdsp_set_volume(&z, 8, 0, c);	/* idx 20 -> max effect 4 */
+		CHECK(z.max_effect == 4 && z.dsp_bass == 4, "partial max effect");
+		nc = zdsp_set_tone(&z, 0, 99, c);
+		CHECK(z.bass == 10 && z.dsp_bass == 4 && nc == 0, "tone clamped, capped, not resent");
+		for (i = 0; i < nc; i++)
+			zdsp_mbox_start(&z, &c[i]);
+		zdsp_fw_tables(&z, NULL);
+		CHECK(!z.have_tables && z.vol_table[0] == 32767 && z.vol_table[12] > 16000 &&
+		      z.vol_table[12] < 16800 && z.vol_table[192] == 0, "fallback table %u", z.vol_table[12]);
+		zdsp_fw_tables(&z, &fw);
+	}
+
+	/* --- streaming: random writes and random DSP pace --- */
+	{
+		size_t total = 3u << 20, wrote = 0;
+		u8 *src = malloc(total);
+		unsigned int seed = 12345, rounds = 0;
+
+		for (n = 0; n < total; n++) {
+			seed = seed * 1103515245u + 12345u;
+			src[n] = (u8)(seed >> 16);
+		}
+		while ((S.nplayed < total) && rounds < 2000000) {
+			rounds++;
+			seed = seed * 1103515245u + 12345u;
+			if (wrote < total && (seed & 3)) {
+				size_t want = ((seed >> 8) % 6000) & ~1u;
+				u8 *p;
+				u32 span;
+
+				while (want && wrote < total) {
+					span = zdsp_ring_wspan(&z, &p);
+					if (!span)
+						break;
+					if (span > want) span = (u32)want;
+					if (span > total - wrote) span = (u32)(total - wrote);
+					span &= ~1u;
+					if (!span) break;
+					memcpy(p, src + wrote, span);
+					zdsp_ring_commit(&z, span);
+					wrote += span;
+					want -= span;
+				}
+			}
+			zdsp_service(&z);
+			sim_step((seed >> 12) % 3000);
+			if (zdsp_dsp_buffered(&z) > ZDSP_OUTBUF_WORDS) {
+				CHECK(0, "buffered %u > buffer", zdsp_dsp_buffered(&z));
+				break;
+			}
+		}
+		zdsp_service(&z);
+		CHECK(S.nplayed == total, "played %zu of %zu", S.nplayed, total);
+		CHECK(S.nplayed == total && memcmp(S.played, src, total) == 0, "played data differs");
+		CHECK(S.chunk_errors == 0, "%d bad chunks", S.chunk_errors);
+		CHECK(z.st.chunks > 1000 && z.st.done_entries == z.st.chunks, "chunks %u done %u",
+		      z.st.chunks, z.st.done_entries);
+		CHECK(zdsp_dsp_buffered(&z) == 0 && zdsp_ring_fill(&z) == 0 && !z.full, "drained");
+		/* Small writes while the DSP is stalled fill the 16-entry queue. */
+		{
+			size_t base = S.nplayed;
+			int k;
+
+			for (k = 0; k < 20; k++) {
+				u8 *p;
+
+				zdsp_ring_wspan(&z, &p);
+				memset(p, k, 64);
+				zdsp_ring_commit(&z, 64);
+				zdsp_service(&z);
+			}
+			CHECK(z.st.ocq_full > 0 && zdsp_ring_fill(&z) == 5 * 64, "queue full: %u, fill %u",
+			      z.st.ocq_full, zdsp_ring_fill(&z));
+			for (k = 0; k < 10; k++) {
+				sim_step(100000);
+				zdsp_service(&z);
+			}
+			CHECK(S.nplayed == base + 20 * 64 && S.played[base + 19 * 64] == 19, "queue-full recovery");
+		}
+		printf("stream: %zu bytes in %u chunks, %u rounds, ocq_full %u\n",
+		       total, z.st.chunks, rounds, z.st.ocq_full);
+		free(src);
+	}
+
+	/* --- input requests are acknowledged --- */
+	{
+		u16 e[4] = { ZDSP_ENT_IN, 0x3000, 64, 7 }, r[4];
+
+		q_put(ZDSP_Q_ICQ, e);
+		zdsp_service(&z);
+		CHECK(z.st.in_acks == 1, "input ack");
+		CHECK(zdsp_cq_get(&z, ZDSP_Q_ICQ_RES, r) == 0 && r[0] == 0x83 && r[1] == 0x3000 &&
+		      r[2] == 64 && r[3] == 0, "input ack entry");
+	}
+
+	/* --- port check fails when nothing answers --- */
+	{
+		struct zdsp z2;
+		static u8 r2[4096];
+
+		zdsp_init(&z2, NULL, dead_rd, sim_wr, r2, sizeof(r2));
+		CHECK(zdsp_load(&z2, &fw) == -ENODEV, "dead bus not detected");
+	}
+
+	/* --- real extracted file --- */
+	if (argc > 1) {
+		FILE *f = fopen(argv[1], "rb");
+		static u8 real[65536];
+		size_t len = f ? fread(real, 1, sizeof(real), f) : 0;
+
+		if (f)
+			fclose(f);
+		CHECK(len > 0, "cannot read %s", argv[1]);
+		if (len) {
+			int rc = zdsp_fw_parse(real, len, &fw, err, sizeof(err));
+
+			CHECK(rc == 0, "real parse: %s", err);
+			CHECK(fw.sections == 12 && fw.load_words == 4349, "real: %u sections %u words",
+			      fw.sections, fw.load_words);
+			sim_reset();
+			zdsp_init(&z, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+			zdsp_fw_tables(&z, &fw);
+			CHECK(z.have_tables && z.vol_table[0] == 0x7fff && z.vol_table[12] == 0x4000 &&
+			      z.vol_table[192] == 0, "real tables");
+			CHECK(boot(&z, &fw) == 0, "real boot in simulator");
+			CHECK(S.mem[0x7f] != 0, "entry vector written");
+			printf("real file: %u sections, %u words, entry 0x%04x\n", fw.sections, fw.load_words, S.mem[0x7f]);
+		}
+	}
+
+	sim_reset();
+	if (fails) {
+		printf("%d check(s) failed\n", fails);
+		return 1;
+	}
+	printf("ALL_ZP100_DSP_CORE_TESTS_PASSED\n");
+	return 0;
+}

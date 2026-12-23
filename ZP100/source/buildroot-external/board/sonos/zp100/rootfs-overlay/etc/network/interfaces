@@ -1,0 +1,10 @@
+# ZP100 hardware/QEMU network. Hardware sets eth0 MAC from MDP before DHCP.
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+  pre-up /usr/sbin/zp100-setmac eth0
+  pre-up /etc/network/nfs_check
+  wait-delay 15
+  hostname $(hostname)

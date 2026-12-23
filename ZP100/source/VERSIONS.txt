@@ -1,0 +1,25 @@
+# Versions in ProjectPhoenix ZP100 release 2026.12.23-1216
+Buildroot 2025.02.21 Configuration
+Upstream sources: https://buildroot.org/downloads/ and each project's own release archive.
+Kernel patches and the Buildroot external tree used are in buildroot-external/.
+
+busybox-1.37.0
+ca-certificates-20260816+nmu1
+dropbear-2026.93
+gcc-final-14.4.0
+iw-6.9
+libnl-3.11.0
+linux-6.6.87
+linux-headers-6.6.87
+mbedtls-3.6.7
+mdnsd-0.12
+musl-1.2.6
+sendspin-cpp-v0.10.0
+wireless-regdb-2026.09.03
+wpa_supplicant-2.12
+zp100-airplay-0.1.0
+zp100-cast-0.1.0
+zp100-dsp-0.1.0
+zp100-ota-0.1.0
+zp100-sonos-0.1.0
+zp100d-0.1.0

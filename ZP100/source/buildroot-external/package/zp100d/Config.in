@@ -1,0 +1,8 @@
+config BR2_PACKAGE_ZP100D
+	bool "zp100d (Sonos ZP100 M16 hardware & audio control daemon)"
+	help
+	  Lightweight C daemon for Sonos ZP100 ("Rincon", SH-4) handling the M16
+	  MCU SCIF protocol (front-panel Vol+/Vol-/Mute, Class-T amp power/mute/
+	  fault/thermal/overload, CS42416 volume/mute, sub-out & line-in jack
+	  detect) and exposing a local UNIX control socket for sendspin-cpp and
+	  the BusyBox httpd web UI.

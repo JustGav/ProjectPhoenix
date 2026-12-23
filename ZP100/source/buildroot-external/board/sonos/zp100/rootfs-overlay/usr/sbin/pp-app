@@ -1,0 +1,362 @@
+#!/bin/sh
+# pp-app - per-app updates on the read-write APPS partition (/apps).
+#
+# The read-only root keeps the factory copy of each app. A binary uploaded on the
+# dashboard goes to /apps/bin/NAME and the init scripts run it in place of the
+# factory copy. An update stops the app, swaps the binary, starts it again and
+# checks it stays up; if it doesn't, the previous binary is put back.
+#
+# Updates can also come from a repository (default: the ProjectPhoenix GitHub
+# repo). It publishes ZP100/apps/index.txt, one line per app:
+#   NAME VERSION SHA256 SIZE PATH        (PATH relative to ZP100/apps/)
+# plus "image=RELEASE", the firmware release the apps were built against.
+#
+# pp-app list                JSON: every app, where it runs from, version, state
+# pp-app path NAME           the binary the init script will run
+# pp-app install NAME FILE [VERSION]
+#                            validate FILE, stop NAME, install, restart, health check
+# pp-app reset NAME          drop the uploaded copy and restart on the factory one
+# pp-app repo                JSON: the repository updates come from
+# pp-app set-repo VALUE      owner/name[@branch] on GitHub, or an https:// ZP100 folder;
+#                            empty goes back to the default
+# pp-app check               fetch the index; JSON: installed and available versions
+# pp-app update NAME         download NAME from the index, check it, install it
+APPS="${PP_APPS_DIR:-/apps}"
+INIT_DIR="${PP_INIT_DIR:-/etc/init.d}"
+RUN_DIR="${PP_RUN_DIR:-/var/run}"
+FACTORY_ROOT="${PP_FACTORY_ROOT:-}"
+HEALTH_WAIT="${PP_APP_HEALTH_WAIT:-3}"
+MAX_BYTES="${PP_APP_MAX_BYTES:-4194304}"
+APPS_LIST="zp100-sendspin zp100-cast zp100-airplay zp100-sonos zp100d"
+SETTINGS="${PP_SETTINGS:-/jffs/pp-settings}"
+REPO_CONF="${PP_APPS_REPO_CONF:-$SETTINGS/apps-repo}"
+DEFAULT_REPO="JustGav/ProjectPhoenix"
+FACTORY_VERSIONS="${PP_FACTORY_VERSIONS:-/etc/pp-apps.versions}"
+RELEASE_FILE="${PP_RELEASE_FILE:-/etc/pp-release}"
+FETCH="${PP_FETCH_BIN:-/usr/sbin/pp-fetch}"
+FETCH_CA="${PP_FETCH_CA:-}"
+DL_DIR="${PP_APP_TMP:-/tmp}"
+
+# name -> factory binary, init script, pid file
+app_info() {
+	case "$1" in
+		zp100-sendspin) factory=/usr/bin/zp100-sendspin init=S70sendspin ;;
+		zp100-cast) factory=/usr/bin/zp100-cast init=S72cast ;;
+		zp100-airplay) factory=/usr/bin/zp100-airplay init=S73airplay ;;
+		zp100-sonos) factory=/usr/bin/zp100-sonos init=S74sonos ;;
+		zp100d) factory=/usr/sbin/zp100d init=S50zp100d ;;
+		*) return 1 ;;
+	esac
+	factory="$FACTORY_ROOT$factory"
+	pidfile="$RUN_DIR/$1.pid"
+	active="$APPS/bin/$1"
+	prev="$APPS/prev/$1"
+}
+
+say() { printf '%s\n' "$*"; }
+fail() { printf '{"ok":false,"error":"%s"%s}\n' "$1" "${2:-}"; exit 1; }
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$APPS/update.log" 2>/dev/null; }
+
+partition_ok() {
+	[ -d "$APPS" ] || return 1
+	t="$APPS/.write-test.$$"
+	( : > "$t" ) 2>/dev/null || return 1
+	rm -f "$t"
+}
+
+running() { [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
+
+sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# ELF, 32-bit, little-endian, machine SuperH (42): the SH-4 build.
+is_sh4_elf() {
+	h=$(od -An -tx1 -N20 "$1" 2>/dev/null | tr -d ' \n')
+	case "$h" in
+		7f454c460101*) ;;
+		*) return 1 ;;
+	esac
+	[ "$(printf '%s' "$h" | cut -c37-40)" = "2a00" ]
+}
+
+lock() {
+	mkdir -p "$RUN_DIR"
+	mkdir "$RUN_DIR/pp-app.lock" 2>/dev/null || fail busy
+	trap 'rmdir "$RUN_DIR/pp-app.lock" 2>/dev/null; [ -n "${CLEANUP:-}" ] && rm -f "$CLEANUP"' EXIT
+}
+
+# Run the init script with its output in a file, not a pipe: a daemon it starts
+# inherits the descriptors, and a pipe held open would stall the caller.
+svc() {
+	"$INIT_DIR/$init" "$1" </dev/null >"$RUN_DIR/pp-app.svc.out" 2>&1
+	cat "$RUN_DIR/pp-app.svc.out"
+	rm -f "$RUN_DIR/pp-app.svc.out"
+}
+
+# Start the app and check it stays up. Returns 0 when it runs, or when its
+# init script says it is disabled (then there is nothing to check).
+start_checked() {
+	out=$(svc start)
+	case "$out" in
+		*disabled*) state=disabled; return 0 ;;
+	esac
+	sleep "$HEALTH_WAIT"
+	if running; then state=running; return 0; fi
+	state=stopped
+	return 1
+}
+
+# "VERSION SHA256" of what runs now. Uploaded copies keep theirs in NAME.version
+# (written at install); factory copies are listed in /etc/pp-apps.versions at
+# build time. Either is hashed only when its record is missing.
+installed_ver() {
+	n=$1
+	app_info "$n"
+	if [ -x "$active" ]; then
+		v=$(cat "$active.version" 2>/dev/null)
+		[ -n "$v" ] || v="custom $(sha_of "$active")"
+	else
+		v=$(awk -v n="$n" '$1 == n { print $2, $3; exit }' "$FACTORY_VERSIONS" 2>/dev/null)
+		[ -n "$v" ] || v="factory $(sha_of "$factory")"
+	fi
+	printf '%s\n' "$v"
+}
+
+json_app() {
+	n=$1
+	app_info "$n"
+	if [ -x "$active" ]; then src=uploaded; bin=$active; else src=factory; bin=$factory; fi
+	size=$(wc -c < "$bin" 2>/dev/null | tr -d ' ')
+	set -- $(installed_ver "$n")
+	r=false; running && r=true
+	p=false; [ -e "$prev" ] && p=true
+	printf '{"name":"%s","source":"%s","version":"%s","size":%s,"sha256":"%s","running":%s,"previous":%s}' \
+		"$n" "$src" "$(json_safe "${1:-}")" "${size:-0}" "${2:-}" "$r" "$p"
+}
+
+# Strip anything that would break the JSON we print by hand.
+json_safe() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._+:/@~-'; }
+
+release() { json_safe "$(head -n 1 "$RELEASE_FILE" 2>/dev/null)"; }
+
+# ---- repository ----
+repo_value() {
+	v=$(head -n 1 "$REPO_CONF" 2>/dev/null | tr -d '\r')
+	printf '%s\n' "${v:-$DEFAULT_REPO}"
+}
+
+# VALUE -> the https base of the ZP100 folder; fails on anything else.
+repo_base() {
+	rb=$1
+	case "$rb" in
+		*[!A-Za-z0-9._~:/%+@-]*|'') return 1 ;;
+		https://*/*|https://*)
+			case "$rb" in *..*) return 1 ;; esac
+			printf '%s\n' "${rb%/}" ;;
+		*://*) return 1 ;;
+		*/*)
+			ref=main
+			case "$rb" in *@*) ref=${rb##*@}; rb=${rb%@*} ;; esac
+			owner=${rb%%/*} name=${rb#*/}
+			case "$owner/$name/$ref" in
+				*[!A-Za-z0-9._/-]*|*..*) return 1 ;;
+			esac
+			case "$name" in */*|'') return 1 ;; esac
+			[ -n "$owner" ] && [ -n "$ref" ] || return 1
+			printf 'https://raw.githubusercontent.com/%s/%s/%s/ZP100\n' "$owner" "$name" "$ref" ;;
+		*) return 1 ;;
+	esac
+}
+
+cmd_repo() {
+	v=$(repo_value)
+	b=$(repo_base "$v") || b=""
+	d=false; [ "$v" = "$DEFAULT_REPO" ] && d=true
+	printf '{"ok":true,"repo":"%s","default":"%s","is_default":%s,"base":"%s"}\n' \
+		"$(json_safe "$v")" "$DEFAULT_REPO" "$d" "$(json_safe "$b")"
+}
+
+cmd_set_repo() {
+	v=$(printf '%s' "$1" | tr -d ' \t\r\n')
+	if [ -z "$v" ] || [ "$v" = "$DEFAULT_REPO" ]; then
+		rm -f "$REPO_CONF"
+	else
+		repo_base "$v" >/dev/null || fail bad_repo
+		mkdir -p "$(dirname "$REPO_CONF")" || fail write_failed
+		printf '%s\n' "$v" > "$REPO_CONF.tmp" && mv -f "$REPO_CONF.tmp" "$REPO_CONF" && sync || fail write_failed
+	fi
+	log "update repository set to $(repo_value)"
+	cmd_repo
+}
+
+# fetch URL OUT MAX -> 0, or prints a JSON error and exits
+fetch() {
+	if [ -n "$FETCH_CA" ]; then
+		"$FETCH" --max "$3" --ca "$FETCH_CA" "$1" "$2" 2>"$DL_DIR/pp-app.fetch.err"
+	else
+		"$FETCH" --max "$3" "$1" "$2" 2>"$DL_DIR/pp-app.fetch.err"
+	fi
+	rc=$?
+	[ "$rc" = 0 ] && { rm -f "$DL_DIR/pp-app.fetch.err"; return 0; }
+	why=$(head -n 1 "$DL_DIR/pp-app.fetch.err" 2>/dev/null | tr -d '"\\' | cut -c1-160)
+	rm -f "$DL_DIR/pp-app.fetch.err" "$2"
+	case "$rc" in
+		8) fail clock_not_set ;;
+		4) fail certificate_rejected ",\"detail\":\"$why\"" ;;
+		5) fail not_found ",\"detail\":\"$why\"" ;;
+		6) fail too_large ;;
+		*) fail fetch_failed ",\"detail\":\"$why\"" ;;
+	esac
+}
+
+# Download the index to $idx. Lines: NAME VERSION SHA256 SIZE PATH.
+get_index() {
+	base=$(repo_base "$(repo_value)") || fail bad_repo
+	idx="$DL_DIR/pp-apps-index.txt"
+	fetch "$base/apps/index.txt" "$idx" 65536
+	grep -q '^format=1' "$idx" || { rm -f "$idx"; fail bad_index; }
+}
+
+# index line for NAME, checked; sets i_ver i_sha i_size i_path
+index_entry() {
+	line=$(awk -v n="$1" '$1 == n && NF >= 5 { print; exit }' "$idx")
+	[ -n "$line" ] || return 1
+	set -- $line
+	i_ver=$2 i_sha=$3 i_size=$4 i_path=$5
+	case "$i_sha" in *[!0-9a-f]*) return 1 ;; esac
+	[ ${#i_sha} = 64 ] || return 1
+	case "$i_size" in ''|*[!0-9]*) return 1 ;; esac
+	case "$i_path" in /*|*..*|*[!A-Za-z0-9._/-]*) return 1 ;; esac
+	[ "$(json_safe "$i_ver")" = "$i_ver" ] || return 1
+}
+
+cmd_check() {
+	get_index
+	img=$(json_safe "$(sed -n 's/^image=//p' "$idx" | head -n 1)")
+	printf '{"ok":true,"repo":"%s","image":"%s","release":"%s","apps":[' \
+		"$(json_safe "$(repo_value)")" "$img" "$(release)"
+	sep=""
+	for n in $APPS_LIST; do
+		set -- $(installed_ver "$n")
+		iv=$(json_safe "${1:-}") is=${2:-}
+		if index_entry "$n"; then
+			u=false; [ "$i_sha" != "$is" ] && u=true
+			printf '%s{"name":"%s","installed":"%s","available":"%s","size":%s,"update":%s}' \
+				"$sep" "$n" "$iv" "$i_ver" "$i_size" "$u"
+		else
+			printf '%s{"name":"%s","installed":"%s","available":"","size":0,"update":false}' "$sep" "$n" "$iv"
+		fi
+		sep=","
+	done
+	printf ']}\n'
+	rm -f "$idx"
+}
+
+cmd_update() {
+	name=$1
+	app_info "$name" || fail unknown_app
+	partition_ok || fail no_apps_partition
+	get_index
+	index_entry "$name" || { rm -f "$idx"; fail not_in_index; }
+	rm -f "$idx"
+	[ "$i_size" -gt 0 ] && [ "$i_size" -le "$MAX_BYTES" ] || fail bad_size
+	dl="$DL_DIR/pp-app-dl.$name"
+	CLEANUP=$dl
+	trap 'rm -f "$CLEANUP"' EXIT
+	fetch "$base/apps/$i_path" "$dl" "$MAX_BYTES"
+	[ "$(wc -c < "$dl" | tr -d ' ')" = "$i_size" ] || fail checksum_mismatch
+	[ "$(sha_of "$dl")" = "$i_sha" ] || fail checksum_mismatch
+	log "downloaded $name $i_ver from $base"
+	cmd_install "$name" "$dl" "$i_ver"
+}
+
+# The download happens before cmd_install takes the lock; refuse early if busy.
+lock_free_update() {
+	[ -d "$RUN_DIR/pp-app.lock" ] && fail busy
+	cmd_update "$1"
+}
+
+cmd_list() {
+	part=false; partition_ok && part=true
+	free=0
+	if [ "$part" = true ]; then
+		free=$(df -k "$APPS" 2>/dev/null | awk 'NR==2 {print $4}')
+	fi
+	printf '{"ok":true,"partition":%s,"free_kb":%s,"repo":"%s","release":"%s","apps":[' \
+		"$part" "${free:-0}" "$(json_safe "$(repo_value)")" "$(release)"
+	sep=""
+	for n in $APPS_LIST; do
+		printf '%s' "$sep"; json_app "$n"; sep=","
+	done
+	printf ']}\n'
+}
+
+cmd_install() {
+	name=$1 file=$2 ver=$(json_safe "${3:-custom}")
+	[ -n "$ver" ] || ver=custom
+	app_info "$name" || fail unknown_app
+	[ -r "$file" ] || fail no_file
+	partition_ok || fail no_apps_partition
+	size=$(wc -c < "$file" | tr -d ' ')
+	[ "$size" -gt 0 ] && [ "$size" -le "$MAX_BYTES" ] || fail bad_size
+	is_sh4_elf "$file" || fail not_sh4_binary
+	lock
+	mkdir -p "$APPS/bin" "$APPS/prev" || fail write_failed
+	new="$APPS/bin/.$name.new"
+	cp "$file" "$new" 2>/dev/null && chmod 755 "$new" && sync || { rm -f "$new"; fail no_space; }
+	[ "$(sha_of "$new")" = "$(sha_of "$file")" ] || { rm -f "$new"; fail write_failed; }
+	sha=$(sha_of "$new")
+
+	svc stop >/dev/null
+	had=0
+	if [ -e "$active" ]; then
+		mv -f "$active" "$prev" && had=1
+		mv -f "$active.version" "$prev.version" 2>/dev/null || rm -f "$prev.version"
+	fi
+	mv -f "$new" "$active" && printf '%s %s\n' "$ver" "$sha" > "$active.version" && sync
+	if start_checked; then
+		log "installed $name $ver sha256=$sha ($state)"
+		printf '{"ok":true,"name":"%s","version":"%s","sha256":"%s","state":"%s"}\n' "$name" "$ver" "$sha" "$state"
+		return 0
+	fi
+	# The new binary did not stay up: put the previous one back.
+	svc stop >/dev/null
+	if [ "$had" = 1 ]; then
+		mv -f "$prev" "$active"
+		mv -f "$prev.version" "$active.version" 2>/dev/null || rm -f "$active.version"
+	else
+		rm -f "$active" "$active.version"
+	fi
+	sync
+	start_checked || true
+	log "rejected $name sha256=$sha (did not stay running), rolled back ($state)"
+	fail app_did_not_start ",\"rolled_back\":true,\"state\":\"$state\""
+}
+
+cmd_reset() {
+	name=$1
+	app_info "$name" || fail unknown_app
+	lock
+	svc stop >/dev/null
+	if [ -e "$active" ]; then
+		mkdir -p "$APPS/prev"
+		mv -f "$active" "$prev" 2>/dev/null || rm -f "$active"
+		mv -f "$active.version" "$prev.version" 2>/dev/null || rm -f "$active.version"
+		sync
+	fi
+	start_checked || true
+	log "reset $name to factory ($state)"
+	printf '{"ok":true,"name":"%s","state":"%s"}\n' "$name" "$state"
+}
+
+case "${1:-}" in
+	list) cmd_list ;;
+	path) app_info "${2:-}" || fail unknown_app
+		if [ -x "$active" ]; then say "$active"; else say "$factory"; fi ;;
+	install) [ $# -eq 3 ] || [ $# -eq 4 ] || fail usage; cmd_install "$2" "$3" "${4:-}" ;;
+	reset) [ $# -eq 2 ] || fail usage; cmd_reset "$2" ;;
+	repo) cmd_repo ;;
+	set-repo) [ $# -le 2 ] || fail usage; cmd_set_repo "${2:-}" ;;
+	check) cmd_check ;;
+	update) [ $# -eq 2 ] || fail usage; lock_free_update "$2" ;;
+	*) echo "usage: pp-app list | path NAME | install NAME FILE [VERSION] | reset NAME | repo | set-repo VALUE | check | update NAME" >&2; exit 2 ;;
+esac

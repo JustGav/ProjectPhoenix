@@ -1,0 +1,57 @@
+ZP100 SH7750 SCI userspace TX delivered at most the first byte.
+Drain the circ buffer from start_tx with the kernel console poll putchar.
+
+--- a/drivers/tty/serial/sh-sci.c
++++ b/drivers/tty/serial/sh-sci.c
+@@ -570,6 +570,13 @@
+ 	return SCSCR_RIE | (to_sci_port(port)->cfg->scscr & SCSCR_REIE);
+ }
+ 
++#if defined(CONFIG_CONSOLE_POLL) || defined(CONFIG_SERIAL_SH_SCI_CONSOLE) || \
++    defined(CONFIG_SERIAL_SH_SCI_EARLYCON)
++static void sci_poll_put_char(struct uart_port *port, unsigned char c);
++#endif
++
++static void sci_stop_tx(struct uart_port *port);
++
+ static void sci_start_tx(struct uart_port *port)
+ {
+ 	struct sci_port *s = to_sci_port(port);
+@@ -613,5 +620,37 @@
+ 		serial_port_out(port, SCSCR, ctrl | SCSCR_TIE);
+ 	}
++	/*
++	 * ZP100 SH7750 SCI TXI is redirected onto the muxed ERI IRQ.
++	 * Userspace TX delivered at most the first byte. Drain with the
++	 * same polled putchar path used by the kernel console.
++	 */
++	if (port->type == PORT_SCI) {
++		struct circ_buf *xmit = &port->state->xmit;
++		unsigned short bits;
++
++		while (!uart_circ_empty(xmit) && !uart_tx_stopped(port)) {
++			unsigned char c;
++
++			if (port->x_char) {
++				c = port->x_char;
++				port->x_char = 0;
++			} else {
++				c = xmit->buf[xmit->tail];
++				xmit->tail = (xmit->tail + 1) & (UART_XMIT_SIZE - 1);
++				port->icount.tx++;
++			}
++			sci_poll_put_char(port, c);
++		}
++
++		if (uart_circ_chars_pending(xmit) < WAKEUP_CHARS)
++			uart_write_wakeup(port);
++
++		bits = SCxSR_TDxE(port) | SCxSR_TEND(port);
++		while ((serial_port_in(port, SCxSR) & bits) != bits)
++			cpu_relax();
++
++		sci_stop_tx(port);
++	}
+ }
+ 
+ static void sci_stop_tx(struct uart_port *port)

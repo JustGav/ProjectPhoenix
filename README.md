@@ -1,0 +1,422 @@
+# Project Phoenix
+
+New firmware for the Sonos **ZonePlayer 100 (ZP100)**, a 2005-era amplified player that Sonos no longer supports. Project Phoenix replaces the stock software with Linux 6.6 and turns the ZP100 into a network receiver for today's apps:
+
+- **SendSpin** (Music Assistant)
+- **Chromecast** audio
+- **AirPlay**
+- **Sonos S1** (UPnP, for the S1 controller)
+- **Line In** passthrough
+
+The original hardware still does the work: the TI DSP, the Cirrus DAC, the Class-T amplifier and the front-panel buttons and LED. A web dashboard on the speaker sets it up, and each app can be updated over the air from this repository.
+
+This repository holds the built firmware, the apps, the ESP32 probe firmware and the documentation. Nothing here comes from Sonos.
+
+> **Not affiliated with Sonos, Inc.** "Sonos" and "ZonePlayer" are trademarks of Sonos, Inc. and are used here only to name the hardware this firmware runs on. Installing it erases the speaker's stock firmware. You do this at your own risk.
+
+![Project Phoenix dashboard](docs/images/dashboard-overview.png)
+
+---
+
+## Contents
+
+1. [What is in this repository](#1-what-is-in-this-repository)
+2. [Hardware you need](#2-hardware-you-need)
+3. [Safety](#3-safety)
+4. [Wiring: UART (J1000)](#4-wiring-uart-j1000)
+5. [Wiring: JTAG / H-UDI (J1008) and the ESP32 probe](#5-wiring-jtag--h-udi-j1008-and-the-esp32-probe)
+6. [Flash the ESP32 probe](#6-flash-the-esp32-probe)
+7. [Install or upgrade the firmware](#7-install-or-upgrade-the-firmware)
+8. [First start and the dashboard](#8-first-start-and-the-dashboard)
+9. [Updating apps over the air](#9-updating-apps-over-the-air)
+10. [Using your own repository](#10-using-your-own-repository)
+11. [The DSP firmware](#11-the-dsp-firmware)
+12. [Recovery](#12-recovery)
+13. [NAND layout](#13-nand-layout)
+14. [Source code and licences](#14-source-code-and-licences)
+
+---
+
+## 1. What is in this repository
+
+```text
+ZP100/
+  images/     Linux kernel and root filesystem for a full install
+              zp100-uart-kernel.bin, zp100-uart-rootfs.bin, release.txt, SHA256SUMS
+  apps/       the updatable apps, one SH-4 binary each, and index.txt
+              (the speaker reads index.txt to offer updates)
+  firmware/   install0.bin, the bare-metal NAND installer (also used as RECOVERY)
+  esp32/      firmware for the classic ESP32 H-UDI (JTAG) probe
+  tools/      PC tools: payload server, install0 config and loader, layout, DSP extract
+  source/     what the GPL requires: Buildroot external tree, kernel patches
+              and configs, BusyBox config, package versions
+docs/images/  wiring diagrams and dashboard screenshots used in this README
+```
+
+Every folder has a `SHA256SUMS` file, and `images/release.txt` names the release. The apps in `ZP100/apps/` are always built together with the images in `ZP100/images/`.
+
+| App | Binary | What it does |
+|---|---|---|
+| SendSpin | `zp100-sendspin` | Music Assistant / SendSpin player |
+| Chromecast | `zp100-cast` | Cast audio receiver |
+| AirPlay | `zp100-airplay` | AirPlay audio receiver |
+| Sonos S1 | `zp100-sonos` | UPnP renderer for the Sonos S1 controller |
+| Hardware | `zp100d` | Front panel, volume, amplifier, standby, M16 link |
+
+---
+
+## 2. Hardware you need
+
+| Item | Notes |
+|---|---|
+| Sonos ZP100 | Lid off. The board runs on its own power supply throughout |
+| 3.3 V USB-UART adapter | FTDI FT232R or similar. **3.3 V TTL only.** Never RS-232 or 5 V |
+| Classic ESP32 DevKit | 38-pin, ESP32-D0WD (not an S2, S3 or C3). It becomes the JTAG probe |
+| Dupont jumper wires | Female ends for the DevKit; J1008 is an unpopulated footprint, so solder a 2×7 0.1" header or use test hooks |
+| PC | Linux, or Windows with WSL2. Python 3 with `pyserial` and `esptool` |
+| Ethernet | The PC and the speaker on the same wired network during an install |
+
+![UART and JTAG roles](docs/images/bench-overview-uart-jtag.png)
+
+The two USB links do different jobs:
+
+- **J1000 (UART)** prints text: the Rincon bootloader, install0's progress and the Linux console. 38400 8N1.
+- **J1008 (H-UDI / JTAG)**, through the ESP32, controls the CPU: it halts it, sets up SDRAM, loads install0 into RAM and starts it. The ESP32 console runs at 115200 8N1.
+
+---
+
+## 3. Safety
+
+- **Mains:** the ZP100 has a mains power supply inside. Unplug it and wait at least 10 minutes before opening the case. Measure the supply's large capacitors and make sure they are below 5 V DC before you touch anything.
+- **Power:** power the speaker from its own supply, and the UART adapter and ESP32 from USB. **Connect ground only** between them. Leave the adapter's VCC and the ESP32's 3.3 V and 5 V pins unconnected.
+- **Logic levels:** J1000 and J1008 are 3.3 V. A 5 V adapter can destroy the SH7751R CPU.
+- **Reset:** never drive J1008 hole 13 (RESET). It goes to ESP32 GPIO34, which can only be an input.
+- **Rincon menu:** do **not** use the Rincon bootloader's `p` (program) command. Nothing in this procedure needs it.
+- **Ports:** close any other serial monitor before a tool opens a port. Opening the ESP32's port can reset it; the tools keep DTR and RTS low.
+- **Backup:** installing erases the stock firmware. Keep a full NAND backup of your own unit if you might ever want to go back. Project Phoenix's NAND layout never touches block 0, which holds the unit's identity (the MDP).
+
+---
+
+## 4. Wiring: UART (J1000)
+
+J1000 is a 4-pin header near the edge of the board.
+
+![J1000 UART wiring](docs/images/j1000-uart-diagram.png)
+
+| J1000 pin | Board signal | USB-UART adapter | Notes |
+|---|---|---|---|
+| 1 | VCC (3.3 V) | **not connected** | Never connect the adapter's VCC |
+| 2 | RX | **TX** | Adapter transmits into the board |
+| 3 | TX | **RX** | Board transmits into the adapter |
+| 4 | GND | **GND** | Common ground. Connect it first |
+
+TX and RX cross over. There is no hardware flow control. Settings: **38400 baud, 8 data bits, no parity, 1 stop bit**. Don't change the baud rate.
+
+> The pin names follow the community mapping, and both directions work on the author's board. Which end of the header is pin 1 has not been confirmed on every board revision: check with a meter (pin 4 to chassis ground, 0 Ω) before connecting.
+
+To watch the console from Linux or WSL:
+
+```sh
+python3 -m serial.tools.miniterm /dev/ttyUSB0 38400
+```
+
+On Windows, use PuTTY or `python -m serial.tools.miniterm COM3 38400`. Power on the speaker and you should see the Rincon banner.
+
+---
+
+## 5. Wiring: JTAG / H-UDI (J1008) and the ESP32 probe
+
+J1008 is an unpopulated 14-hole footprint. **Hole 1 is the square pad.** The seven signal holes have been checked for continuity to the SH7751R.
+
+![J1008 wiring by jumper colour](docs/images/j1008-colour-diagram.png)
+
+| J1008 hole | Signal | SH7751R pin | ESP32 GPIO | Direction (from the ESP32) |
+|---|---|---|---|---|
+| 1 | TCK | 2 | **GPIO18** | Output |
+| 2 | GND | VSS | **GND** | Common ground. Connect it first |
+| 3 | TRST | 199 | **GPIO22** | Output, active low |
+| 4 | GND | VSS | GND (optional) | |
+| 5 | TDO | 246 | **GPIO19** | Input |
+| 6 | GND | VSS | GND (optional) | |
+| 7 | ASEBRK / BRKACK | 245 | **GPIO25** | Input (pulsed open-drain by the firmware) |
+| 8 | — | — | leave open | Not connected in the standard H-UDI-14 pinout |
+| 9 | TMS | 1 | **GPIO21** | Output |
+| 10 | GND | VSS | GND (optional) | |
+| 11 | TDI | 5 | **GPIO23** | Output |
+| 12 | GND | VSS | GND (optional) | |
+| 13 | RESET | 198 | **GPIO34** | Input only. **Never drive** |
+| 14 | GND | VSS | GND (optional) | |
+
+![ESP32 DevKit pins for J1008](docs/images/esp32-j1008-pins.png)
+
+| DevKit pin | J1008 hole | Signal |
+|---|---|---|
+| GPIO18 | 1 | TCK |
+| GPIO22 | 3 | TRST |
+| GPIO19 | 5 | TDO |
+| GPIO25 | 7 | ASEBRK |
+| GPIO21 | 9 | TMS |
+| GPIO23 | 11 | TDI |
+| GPIO34 | 13 | RESET (input) |
+| GND | 2 | GND |
+
+The ESP32's USB cable carries its console only, not JTAG. Leave the ESP32's 3.3 V and 5 V pins unconnected.
+
+> Ground holes 4, 6, 10, 12 and 14 have not been continuity-checked on every board; hole 2 is enough. Measure resistance rather than trusting a continuity beep: the 15 kΩ resistors beside J1008 can fool it.
+
+**Connect in this order:**
+
+1. With everything unpowered, connect J1000: GND, then TX and RX.
+2. Connect J1008: GND first, then the seven signal wires.
+3. Plug both USB cables into the PC.
+4. Start the UART console, then power on the speaker.
+
+---
+
+## 6. Flash the ESP32 probe
+
+The probe firmware is in [`ZP100/esp32/`](ZP100/esp32/). It is for the **classic ESP32** (ESP32-D0WD, 2 MB flash or more).
+
+```sh
+pip install esptool pyserial
+cd ZP100/esp32
+python -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 write_flash \
+  --flash_mode dio --flash_freq 40m --flash_size 2MB \
+  0x1000 bootloader.bin 0x8000 partition-table.bin 0x10000 zp100-hudi-esp32.bin
+```
+
+On Windows, use the ESP32's COM port instead, for example `-p COM8`. The offsets are also in `flash_args`.
+
+**Check the wiring:** open the probe console at 115200 baud, power on the speaker and type:
+
+```text
+tap
+bypass
+hudi mon
+```
+
+| Command | Pass |
+|---|---|
+| `tap` | `tap ok` with IR capture `0xFFFFFFFD` |
+| `bypass` | `bypass ok` |
+| `hudi mon` | `boot_dr 0x42524b0c`: the CPU is halted in its debug monitor |
+
+`IR capture 0xffffffff` means nothing answered. Check ground, the TCK/TMS/TDI/TDO wires and that the speaker is powered.
+
+---
+
+## 7. Install or upgrade the firmware
+
+A full install writes the kernel and root filesystem to NAND. The PC serves the files over HTTP. install0 is loaded into the speaker's RAM over JTAG, fetches the files over Ethernet, writes them and checks every page.
+
+Use the same procedure for a first install over the stock firmware and for a full upgrade of a speaker already running Project Phoenix. To update just one app, see [§9](#9-updating-apps-over-the-air); that is much quicker and needs no wiring.
+
+### 7.1 Before you start
+
+- The ESP32 probe passes the checks in [§6](#6-flash-the-esp32-probe), and the UART console shows the Rincon banner.
+- The PC and the speaker are on the same wired network. You need a free static IP address on that network for the speaker during the install. The examples below use `192.168.1.60` for the speaker, `192.168.1.10` for the PC and `192.168.1.1` for the gateway.
+- Allow inbound TCP port 8080 on the PC's firewall.
+- **First install only:** back up your NAND. The first install of this layout also erases the settings partition.
+- **Upgrade only:** your settings (`/jffs`) and uploaded apps (`/apps`) are kept if you use `--keep-settings` and the partition layout has not changed. Otherwise they are erased.
+
+### 7.2 Prepare the payload folder
+
+Copy the release into a working folder, so the files in this repository stay unchanged:
+
+```sh
+git clone https://github.com/JustGav/ProjectPhoenix.git
+cd ProjectPhoenix/ZP100
+(cd images && sha256sum -c SHA256SUMS)
+mkdir -p ~/zp100-payload
+cp images/zp100-uart-kernel.bin images/zp100-uart-rootfs.bin ~/zp100-payload/
+```
+
+install0 has a small configuration block holding the PC's address and the speaker's static address. Patch two copies: one to run now, and one to store on the speaker as RECOVERY (see [§12](#12-recovery)):
+
+```sh
+python3 tools/stage0-config.py patch firmware/install0.bin ~/install0-static.bin \
+  --host-ip 192.168.1.10 --port 8080 \
+  --static-ip 192.168.1.60 --netmask 255.255.255.0 --gateway 192.168.1.1
+
+cp ~/install0-static.bin ~/zp100-payload/zp100-recovery.bin
+python3 tools/stage0-config.py show ~/zp100-payload/zp100-recovery.bin
+```
+
+### 7.3 Start the payload server
+
+```sh
+python3 tools/zp100-install-serve.py --payload ~/zp100-payload \
+  --layout tools/zp100-layout.conf --profile stage3 --port 8080
+```
+
+For an upgrade that keeps your settings and uploaded apps, add `--keep-settings`.
+
+The server writes `manifest.txt` and `partition-plan.txt` into the payload folder, with each file's length and SHA-256. install0 refuses to write anything that doesn't match. Leave the server running.
+
+### 7.4 Load and run install0
+
+Keep the UART console open in one terminal. In another, load install0 over JTAG:
+
+```sh
+python3 tools/zp100-install0-boot.py \
+  --jtag /dev/ttyUSB1 --uart /dev/ttyUSB0 --image ~/install0-static.bin
+```
+
+The script halts the CPU, sets up SDRAM, loads install0 at `0x8C800000`, starts it and follows its output on the UART until it finishes or refuses. It runs on Linux. On WSL, attach both USB adapters to WSL with `usbipd` first.
+
+On the UART you will see install0 fetch the manifest, the partition plan, the kernel, the root filesystem and the recovery image, then erase, write and verify. **A full install takes about 18–19 minutes.** After the kernel's first blocks the console goes quiet for about two minutes while the rest is written and read back. That is normal: don't power off.
+
+Done looks like:
+
+```text
+install0 ok
+install0 done, power cycle the speaker
+install0 halted
+```
+
+`install0 halted` always comes last; the line before it tells you what happened:
+
+| Message | Meaning |
+|---|---|
+| `install0 retry N` | The payload server did not answer. install0 keeps asking every 5 s. Check the server, the firewall and the addresses |
+| `install0 refused ...` | A check failed before anything was erased: manifest, sizes, checksums, bad-block list or partition plan. Fix the payload and run it again |
+| `install0 config has no host` | install0.bin was not patched ([§7.2](#72-prepare-the-payload-folder)) |
+| `install0 failed` / `... program failed` | A write or read-back failed after erasing. Run the install again. Don't leave the speaker like this |
+
+### 7.5 After the install
+
+1. Stop the payload server and disconnect the probe from the PC (the wiring can stay).
+2. Power-cycle the speaker. The front LED goes solid when Linux is up.
+3. The speaker takes an address by DHCP on Ethernet. Find it in your router, or watch the UART console.
+4. Open `http://<speaker-address>/` in a browser.
+
+---
+
+## 8. First start and the dashboard
+
+![Login](docs/images/login.png)
+
+The default dashboard password is **`phoenix`**. Change it straight away in the **Credentials** card. Then:
+
+| Card | Use |
+|---|---|
+| **Status** | Speaker name (shared by every player), the app update repository, player on/off switches and priority order, SendSpin pairing |
+| **Audio & Amp** | Volume, mute, input, line-out, subwoofer, standby timer, amplifier and front-panel status |
+| **DSP Profiles** | Bass, treble, loudness, a 5-band EQ, and saved profiles |
+| **DAC & DSP** | Cirrus DAC and TI DSP status |
+| **Wi-Fi** | Scan for and join a network (ath5k) |
+| **Credentials** | Dashboard password and the HTTP API key |
+| **SSH Access** | Authorised keys for `root`, or generate a key pair |
+| **Apps** | Installed app versions, update checks, uploads and reset to factory |
+
+![Status card](docs/images/status-card.png)
+
+A fresh speaker is named `PP` plus six random digits until you change it. Chromecast, AirPlay and Sonos start switched off. Turning Chromecast or AirPlay on for the first time generates its encryption keys. This takes several minutes, and the speaker is slow until it finishes. The keys are kept, so this happens only once.
+
+---
+
+## 9. Updating apps over the air
+
+Each app can be updated by itself, without reflashing. App updates go to a separate read-write partition (`/apps`). The read-only root filesystem keeps the factory copy of every app, so you can always go back.
+
+![Apps card with updates available](docs/images/apps-card-updates.png)
+
+1. In the **Apps** card, press **Check for Updates**. The speaker downloads `ZP100/apps/index.txt` from the repository set in the Status card (this one, by default) and compares versions. A green **New** badge marks each app with a newer build.
+2. Press **Update** on an app. The speaker then:
+   - downloads the binary over HTTPS and checks its size and SHA-256 against the index;
+   - stops the app, installs the new binary and starts it again;
+   - checks the app is still running a few seconds later. If it isn't, the previous version is put back automatically.
+3. **Factory** puts an app back to the version built into the firmware.
+4. **Upload** installs an SH-4 binary from your computer instead, for testing your own builds.
+
+Versions look like `0.10.0+e634a19a`: the package version, then the first 8 hex digits of the binary's SHA-256.
+
+**Notes**
+
+- The speaker must have the right time to check the repository's HTTPS certificate. It gets the time by NTP at boot. If a check says *the clock is not set yet*, wait a minute and try again.
+- Apps link against libraries in the firmware image. `index.txt` names the firmware release the apps were built with. If it differs from the speaker's, the dashboard says so. An app that then fails to start is rolled back.
+- Updates need the speaker to have the APPS partition, which comes with the layout installed in [§7](#7-install-or-upgrade-the-firmware).
+
+---
+
+## 10. Using your own repository
+
+The **App updates from** box in the Status card accepts:
+
+| Form | Example | Fetches from |
+|---|---|---|
+| `owner/repo` | `JustGav/ProjectPhoenix` (the default) | `https://raw.githubusercontent.com/owner/repo/main/ZP100/apps/` |
+| `owner/repo@branch` | `someone/ProjectPhoenix@testing` | the same, on that branch |
+| `https://…` | `https://example.com/phoenix/ZP100` | your own HTTPS server (the folder that contains `apps/`) |
+
+**Save Repo** stores it on the speaker. **Use Default** goes back to this repository. Only HTTPS is accepted, and the server's certificate must be signed by a public CA.
+
+The index format:
+
+```text
+format=1
+image=2026.12.23-1342
+# NAME VERSION SHA256 SIZE PATH   (PATH relative to ZP100/apps/)
+zp100-sendspin 0.10.0+e634a19a e634a19a...f9ffca86a 592132 bin/zp100-sendspin
+```
+
+A fork that publishes its own builds needs only this `ZP100/apps/` folder.
+
+---
+
+## 11. The DSP firmware
+
+The ZP100's TI TMS320VC5402 DSP runs a program and volume tables written by Sonos. They are **not** in this repository and never will be. Each owner extracts them from their own unit's stock firmware backup:
+
+```sh
+python3 ZP100/tools/zp100-dsp-extract.py audiodev.o zp100-dsp.bin
+scp zp100-dsp.bin root@<speaker-address>:/jffs/firmware/zp100-dsp.bin
+```
+
+`audiodev.o` is `/modules/audiodev.o` from the stock root filesystem in your NAND backup. Reboot after copying. The DAC & DSP card then shows the DSP as Running and the firmware as Loaded. Without the file, the speaker boots normally but stays silent.
+
+---
+
+## 12. Recovery
+
+The NAND holds two bootable sections. Section 0 is Project Phoenix. Section 1 is **RECOVERY**: a copy of install0 configured with the payload server and static address from [§7.2](#72-prepare-the-payload-folder).
+
+The bootloader starts RECOVERY only when section 0 fails its checks, for example after a power cut during an install. RECOVERY retries the payload server every 5 seconds. To recover:
+
+1. Start the payload server on the PC at the address the recovery image was configured with ([§7.3](#73-start-the-payload-server)).
+2. Power on the speaker. It installs the payload by itself, with no JTAG needed.
+3. Power-cycle it when the UART shows `install0 done`.
+
+RECOVERY does not help when the main kernel passes the bootloader's checks but fails to start. That needs the JTAG procedure in [§7](#7-install-or-upgrade-the-firmware). The automatic recovery path has been tested on the host but not yet on a speaker.
+
+---
+
+## 13. NAND layout
+
+32 MiB NAND, 2048 logical blocks of 16 KiB. Physical block 123 is bad on the reference unit. Bad blocks are skipped, so the physical blocks are one higher above block 123.
+
+| Partition | Logical blocks | Size | Contents |
+|---|---|---|---|
+| MDP / table | 0–1 | 32 KiB | Unit identity (never erased) and the partition table |
+| KERNEL | 2–97 | 1.5 MiB | Linux 6.6 zImage (section 0, generation 2) |
+| ROOT | 98–481 | 6 MiB | SquashFS root filesystem, read-only |
+| JFFS | 482–609 | 2 MiB | Settings, keys, Wi-Fi, DSP firmware (`/jffs`) |
+| RECOVERY | 610–613 | 64 KiB | install0 (section 1, generation 1) |
+| APPS | 614–1125 | 8 MiB | Updated apps (`/apps`) |
+| Spare | 1126–2047 | 14.4 MiB | Unused, and the bad-block budget |
+
+---
+
+## 14. Source code and licences
+
+The firmware image contains open-source software, including the Linux kernel and BusyBox (GPL-2.0), musl, mbedTLS (Apache-2.0), dropbear, wpa_supplicant and sendspin-cpp (Apache-2.0). [`ZP100/source/`](ZP100/source/) holds what is needed to rebuild it:
+
+- the Buildroot external tree used for the build: board files, kernel patches, root filesystem overlay and the source of the Project Phoenix apps;
+- the kernel and BusyBox configurations;
+- `VERSIONS.txt`, listing the Buildroot release and every package version.
+
+Upstream sources are available from [buildroot.org](https://buildroot.org/downloads/) and from each project's release archives.
+
+The ESP32 probe firmware is built with ESP-IDF (Apache-2.0).
+
+The DSP program and tables belong to Sonos and are not distributed here (see [§11](#11-the-dsp-firmware)). No Sonos or Apple keys or certificates are included: Chromecast and AirPlay keys are generated on each speaker.

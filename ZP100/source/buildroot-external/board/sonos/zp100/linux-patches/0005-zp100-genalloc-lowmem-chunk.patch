@@ -1,0 +1,34 @@
+Keep gen_pool chunk metadata in lowmem.
+
+The ZP100 SH7751R hangs in gen_pool_size() while walking a vzalloc()
+chunk at a vmalloc address. Allocate and free the chunk with kvmalloc
+so the list node lives in P1 lowmem.
+
+--- a/lib/genalloc.c
++++ b/lib/genalloc.c
+@@ -29,6 +29,7 @@
+ #include <linux/slab.h>
+ #include <linux/export.h>
+ #include <linux/bitmap.h>
++#include <linux/mm.h>
+ #include <linux/rculist.h>
+ #include <linux/interrupt.h>
+ #include <linux/genalloc.h>
+@@ -189,7 +190,7 @@
+ 	unsigned long nbytes = sizeof(struct gen_pool_chunk) +
+ 				BITS_TO_LONGS(nbits) * sizeof(long);
+ 
+-	chunk = vzalloc_node(nbytes, nid);
++	chunk = kvzalloc_node(nbytes, GFP_KERNEL, nid);
+ 	if (unlikely(chunk == NULL))
+ 		return -ENOMEM;
+ 
+@@ -254,7 +255,7 @@
+ 		bit = find_first_bit(chunk->bits, end_bit);
+ 		BUG_ON(bit < end_bit);
+ 
+-		vfree(chunk);
++		kvfree(chunk);
+ 	}
+ 	kfree_const(pool->name);
+ 	kfree(pool);

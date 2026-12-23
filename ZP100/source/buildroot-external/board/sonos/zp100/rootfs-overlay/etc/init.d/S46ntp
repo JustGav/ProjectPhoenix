@@ -1,0 +1,30 @@
+#!/bin/sh
+# /etc/init.d/S46ntp - keep the clock set with BusyBox ntpd.
+# App updates check the repository's TLS certificate, which needs the real date;
+# the ZP100 has no battery-backed clock, so it starts in 1970 until NTP answers.
+# Servers: NTP_SERVERS in /jffs/pp-settings/ntp.conf, else the public pool.
+CONF="${PP_SETTINGS:-/jffs/pp-settings}/ntp.conf"
+NTP_SERVERS="pool.ntp.org time.cloudflare.com"
+[ -r "$CONF" ] && . "$CONF"
+PIDFILE=/var/run/ntpd.pid
+
+start() {
+	args=""
+	for s in $NTP_SERVERS; do args="$args -p $s"; done
+	printf 'Starting ntpd: '
+	start-stop-daemon -S -b -q -m -p "$PIDFILE" -x /usr/sbin/ntpd -- -n $args && echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping ntpd: '
+	start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null
+	rm -f "$PIDFILE"
+	echo OK
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

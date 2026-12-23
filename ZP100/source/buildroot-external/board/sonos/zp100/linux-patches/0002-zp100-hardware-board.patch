@@ -1,0 +1,198 @@
+diff -Naur a/arch/sh/boards/mach-r2d/Kconfig b/arch/sh/boards/mach-r2d/Kconfig
+--- a/arch/sh/boards/mach-r2d/Kconfig	2025-04-10 13:37:44.000000000 +0100
++++ b/arch/sh/boards/mach-r2d/Kconfig	2026-12-20 17:09:07.031538605 +0000
+@@ -22,3 +22,10 @@
+ 
+ endif
+ 
++
++config ZP100_HARDWARE
++	bool "Sonos ZP100 hardware stand-in on the R2D machine vector"
++	depends on SH_RTS7751R2D
++	help
++	  Use ZP100 IRQ, PCI, and CS1 setup instead of the RTS7751R2D FPGA.
++	  Enable this only for the hardware UART/NAND image. QEMU r2d keeps
+diff -Naur a/arch/sh/boards/mach-r2d/irq.c b/arch/sh/boards/mach-r2d/irq.c
+--- a/arch/sh/boards/mach-r2d/irq.c	2025-04-10 13:37:44.000000000 +0100
++++ b/arch/sh/boards/mach-r2d/irq.c	2026-12-20 17:09:07.032241636 +0000
+@@ -15,6 +15,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <mach/r2d.h>
++#include <asm/hw_irq.h>
+ 
+ #define R2D_NR_IRL 13
+ 
+@@ -117,6 +118,9 @@
+ 
+ int rts7751r2d_irq_demux(int irq)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	return irq;
++#endif
+ 	if (irq >= R2D_NR_IRL + 16 || irq < 16 || !irl2irq[irq - 16])
+ 		return irq;
+ 
+@@ -128,6 +132,11 @@
+  */
+ void __init init_rts7751r2d_IRQ(void)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	printk(KERN_INFO "ZP100 IRL0-3 independent interrupt mode.\n");
++	plat_irq_setup_pins(IRQ_MODE_IRQ);
++	return;
++#endif
+ 	struct intc_desc *d;
+ 
+ 	switch (__raw_readw(PA_VERREG) & 0xf0) {
+diff -Naur a/arch/sh/boards/mach-r2d/setup.c b/arch/sh/boards/mach-r2d/setup.c
+--- a/arch/sh/boards/mach-r2d/setup.c	2025-04-10 13:37:44.000000000 +0100
++++ b/arch/sh/boards/mach-r2d/setup.c	2026-12-20 17:09:07.032930465 +0000
+@@ -244,6 +244,9 @@
+ 
+ static int __init rts7751r2d_devices_setup(void)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	return 0;
++#endif
+ 	if (register_trapped_io(&cf_trapped_io) == 0)
+ 		platform_device_register(&cf_ide_device);
+ 
+@@ -259,14 +262,58 @@
+ 
+ static void rts7751r2d_power_off(void)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	return;
++#endif
+ 	__raw_writew(0x0001, PA_POWOFF);
+ }
+ 
+ /*
+  * Initialize the board
+  */
++#ifdef CONFIG_ZP100_HARDWARE
++static void __init zp100_setup(char **cmdline_p)
++{
++	unsigned short bcr2;
++	unsigned long wcr1, wcr2, wcr3, bcr4;
++
++	printk(KERN_INFO "Sonos ZP100 hardware setup on SH7751R stand-in.\n");
++
++	/* Stock ZP100 CS1 is 8-bit for the DSP. Leave the SCI clock as the
++	 * bootloader set it: rewriting FRQCR would change the UART baud.
++	 */
++	bcr2 = __raw_readw(0xff800004);
++	bcr2 &= ~0x0c;
++	bcr2 |= 0x04;
++	__raw_writew(bcr2, 0xff800004);
++
++	wcr1 = __raw_readl(0xff800008);
++	wcr1 &= ~0x70;
++	wcr1 |= 0x30;
++	__raw_writel(wcr1, 0xff800008);
++
++	wcr2 = __raw_readl(0xff80000c);
++	wcr2 &= ~0x1c0;
++	wcr2 |= 0x080;
++	__raw_writel(wcr2, 0xff80000c);
++
++	wcr3 = __raw_readl(0xff800010);
++	wcr3 &= ~0xe0;
++	wcr3 |= 0x60;
++	__raw_writel(wcr3, 0xff800010);
++
++	bcr4 = __raw_readl(0xfe0a00f0);
++	bcr4 |= 0x01;
++	__raw_writel(bcr4, 0xfe0a00f0);
++}
++#endif
++
+ static void __init rts7751r2d_setup(char **cmdline_p)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	zp100_setup(cmdline_p);
++	return;
++#endif
+ 	void __iomem *sm501_reg;
+ 	u16 ver = __raw_readw(PA_VERREG);
+ 
+diff -Naur a/arch/sh/drivers/pci/fixups-rts7751r2d.c b/arch/sh/drivers/pci/fixups-rts7751r2d.c
+--- a/arch/sh/drivers/pci/fixups-rts7751r2d.c	2025-04-10 13:37:44.000000000 +0100
++++ b/arch/sh/drivers/pci/fixups-rts7751r2d.c	2026-12-20 17:09:07.044475872 +0000
+@@ -9,6 +9,7 @@
+  * Copyright (C) 2007  Nobuhiro Iwamatsu
+  */
+ #include <linux/pci.h>
++#include <linux/sh_intc.h>
+ #include <mach/lboxre2.h>
+ #include <mach/r2d.h>
+ #include "pci-sh4.h"
+@@ -30,6 +31,20 @@
+ 
+ int pcibios_map_platform_irq(const struct pci_dev *pdev, u8 slot, u8 pin)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	/* Stock ZP100 GPL pci-7751se.c: slot 0 mini-PCI IRL2, slot 1
++	 * RTL8139C+ IRL0. Linux 6.6 IRQ numbers are INTEVT >> 5.
++	 */
++	switch (slot) {
++	case 0:
++	case 13:
++		return evt2irq(0x300);	/* IRL2 */
++	case 1:
++		return evt2irq(0x240);	/* IRL0 */
++	default:
++		return -1;
++	}
++#endif
+ 	if (mach_is_lboxre2())
+ 		return lboxre2_irq_tab[slot];
+ 	else
+@@ -38,6 +53,40 @@
+ 
+ int pci_fixup_pcic(struct pci_channel *chan)
+ {
++#ifdef CONFIG_ZP100_HARDWARE
++	unsigned long bcr1, wcr1, wcr2, wcr3, mcr;
++	unsigned short bcr2;
++
++	bcr1 = __raw_readl(SH7751_BCR1);
++	bcr2 = __raw_readw(SH7751_BCR2);
++	wcr1 = __raw_readl(SH7751_WCR1);
++	wcr2 = __raw_readl(SH7751_WCR2);
++	wcr3 = __raw_readl(SH7751_WCR3);
++	mcr = __raw_readl(SH7751_MCR);
++
++	bcr1 |= 0x40080000;
++	pci_write_reg(chan, bcr1, SH4_PCIBCR1);
++	pci_write_reg(chan, bcr2, SH4_PCIBCR2);
++	pci_write_reg(chan, wcr1, SH4_PCIWCR1);
++	pci_write_reg(chan, wcr2, SH4_PCIWCR2);
++	pci_write_reg(chan, wcr3, SH4_PCIWCR3);
++	mcr = (mcr & PCIMCR_MRSET_OFF) & PCIMCR_RFSH_OFF;
++	pci_write_reg(chan, mcr, SH4_PCIMCR);
++
++	pci_write_reg(chan, 0x0000c3ff, SH4_PCIINTM);
++	pci_write_reg(chan, 0x0000380f, SH4_PCIAINTM);
++	pci_write_reg(chan, 0xf39000c7, SH7751_PCICONF1);
++	pci_write_reg(chan, 0x00000000, SH7751_PCICONF2);
++	pci_write_reg(chan, 0xab000001, SH7751_PCICONF4);
++	pci_write_reg(chan, 0x0c000000, SH7751_PCICONF5);
++	pci_write_reg(chan, 0xd0000000, SH7751_PCICONF6);
++	pci_write_reg(chan, 0x35051054, SH7751_PCICONF11);
++	pci_write_reg(chan, 0x01f00000, SH4_PCILSR0);	/* 32 MiB */
++	pci_write_reg(chan, 0x00000000, SH4_PCILSR1);
++	pci_write_reg(chan, 0x0c000000, SH4_PCILAR0);
++	pci_write_reg(chan, 0x00000000, SH4_PCILAR1);
++	return 0;
++#else
+ 	unsigned long bcr1, mcr;
+ 
+ 	bcr1 = __raw_readl(SH7751_BCR1);
+@@ -61,4 +110,5 @@
+ 	pci_write_reg(chan, 0x00000000, SH4_PCILAR1);
+ 
+ 	return 0;
++#endif
+ }

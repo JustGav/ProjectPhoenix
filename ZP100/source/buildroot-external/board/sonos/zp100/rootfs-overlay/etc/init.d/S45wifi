@@ -1,0 +1,102 @@
+#!/bin/sh
+# Wi-Fi: apply the saved enable flag after JFFS is mounted. When enabled, run wpa_supplicant
+# on the saved networks (the dashboard scans and connects through it with wpa_cli) and keep a
+# DHCP client on the interface so a connection gets an address.
+
+IFACE="${WIFI_IFACE:-wlan0}"
+CONF="${WIFI_SET:-/jffs/pp-settings/wifi.conf}"
+WPA_CONF="${WPA_CONF:-/jffs/pp-settings/wpa_supplicant.conf}"
+WPA_SUPPLICANT="${WPA_SUPPLICANT_BIN:-/usr/sbin/wpa_supplicant}"
+WPA_CLI="${WPA_CLI_BIN:-/usr/sbin/wpa_cli}"
+UDHCPC="${UDHCPC_BIN:-udhcpc}"
+RUN="${WIFI_RUN_DIR:-/var/run}"
+SYS_NET="${WIFI_SYS_NET:-/sys/class/net}"
+WPA_PID="$RUN/wpa_supplicant.$IFACE.pid"
+DHCP_PID="$RUN/udhcpc.$IFACE.pid"
+
+enabled=1
+if [ -r "$CONF" ]; then
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			enabled=*) enabled=${line#enabled=} ;;
+		esac
+	done < "$CONF"
+fi
+
+# A config with no ssid= line is either missing or the stock one, whose SSID-less open network
+# would join any open access point in range. Replace it with an empty, writable one.
+safe_wpa_conf() {
+	grep -q '^[[:space:]]*ssid=' "$WPA_CONF" 2>/dev/null && return 0
+	mkdir -p "$(dirname "$WPA_CONF")"
+	{
+		echo "ctrl_interface=$RUN/wpa_supplicant"
+		echo "update_config=1"
+		echo "ap_scan=1"
+	} > "$WPA_CONF.tmp" && mv -f "$WPA_CONF.tmp" "$WPA_CONF"
+	chmod 600 "$WPA_CONF" 2>/dev/null || true
+}
+
+running() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+
+stop_pid() {
+	if running "$1"; then
+		kill "$(cat "$1")" 2>/dev/null || true
+	fi
+	rm -f "$1"
+}
+
+iface_up() {
+	if command -v ip >/dev/null 2>&1; then
+		ip link set "$IFACE" up >/dev/null 2>&1 || true
+	else
+		ifconfig "$IFACE" up >/dev/null 2>&1 || true
+	fi
+}
+
+iface_down() {
+	"$WPA_CLI" -i "$IFACE" disconnect >/dev/null 2>&1 || true
+	stop_pid "$DHCP_PID"
+	stop_pid "$WPA_PID"
+	if command -v ip >/dev/null 2>&1; then
+		ip link set "$IFACE" down >/dev/null 2>&1 || true
+	else
+		ifconfig "$IFACE" down >/dev/null 2>&1 || true
+	fi
+}
+
+start() {
+	printf "Starting Wi-Fi: "
+	[ -d "$SYS_NET/$IFACE" ] || { echo "no $IFACE"; return 0; }
+	if [ "$enabled" != "1" ]; then
+		iface_down
+		echo "disabled"
+		return 0
+	fi
+	iface_up
+	safe_wpa_conf
+	mkdir -p "$RUN"
+	if ! running "$WPA_PID"; then
+		"$WPA_SUPPLICANT" -B -D nl80211 -i "$IFACE" -c "$WPA_CONF" -P "$WPA_PID" >/dev/null 2>&1 || {
+			echo "FAIL (wpa_supplicant)"
+			return 1
+		}
+	fi
+	# Keeps retrying in the background until the link comes up, and renews after.
+	if ! running "$DHCP_PID"; then
+		"$UDHCPC" -b -R -S -i "$IFACE" -p "$DHCP_PID" -x "hostname:$(hostname)" >/dev/null 2>&1 || true
+	fi
+	echo "OK"
+}
+
+stop() {
+	printf "Stopping Wi-Fi: "
+	iface_down
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

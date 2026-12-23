@@ -1,0 +1,111 @@
+#!/bin/sh
+# Mount the NAND JFFS partition at /jffs and seed /jffs/pp-settings.
+
+SETTINGS=/jffs/pp-settings
+
+find_jffs_index() {
+	find_mtd_index JFFS
+}
+
+# Index of the MTD partition with this exact name in /proc/mtd.
+find_mtd_index() {
+	[ -r /proc/mtd ] || return 1
+	awk -v want="\"$1\"" '$4 == want {
+		gsub("mtd", "", $1)
+		gsub(":", "", $1)
+		print $1
+		exit
+	}' /proc/mtd
+}
+
+seed_file() {
+	src="$1"
+	dst="$2"
+	[ -f "$dst" ] && return 0
+	[ -f "$src" ] || return 0
+	cp "$src" "$dst"
+}
+
+# mdnsd serves /run/mdns.d (see /etc/default/mdnsd): copy the static services there.
+seed_mdns() {
+	mkdir -p /run/mdns.d
+	for f in /etc/mdns.d/*.service; do
+		[ -f "$f" ] && cp "$f" /run/mdns.d/
+	done
+}
+
+start() {
+	seed_mdns
+	printf "Mounting JFFS on /jffs: "
+	mkdir -p /jffs
+	idx=$(find_jffs_index || true)
+	if [ -z "$idx" ]; then
+		echo "FAIL"
+		return 1
+	fi
+	blk="/dev/mtdblock${idx}"
+	chr="/dev/mtd${idx}"
+	if ! mount -t jffs2 "$blk" /jffs 2>/dev/null; then
+		if [ -x /usr/sbin/flash_eraseall ]; then
+			flash_eraseall -j "$chr" >/dev/null 2>&1 || true
+		fi
+		if ! mount -t jffs2 "$blk" /jffs; then
+			echo "FAIL"
+			return 1
+		fi
+	fi
+	mkdir -p "$SETTINGS" "$SETTINGS/dsp-presets"
+	# root's authorized_keys and the dropbear host keys (see /root/.ssh, /etc/dropbear)
+	mkdir -p -m 700 "$SETTINGS/ssh" "$SETTINGS/dropbear"
+	chmod 700 "$SETTINGS/ssh" "$SETTINGS/dropbear"
+	seed_file /etc/sendspin.conf "$SETTINGS/sendspin.conf"
+	seed_file /etc/wpa_supplicant.conf "$SETTINGS/wpa_supplicant.conf"
+	seed_file /etc/wifi.conf "$SETTINGS/wifi.conf"
+	seed_file /etc/dsp.conf "$SETTINGS/dsp.conf"
+	seed_file /etc/priority.conf "$SETTINGS/priority.conf"
+	seed_file /etc/cast.conf "$SETTINGS/cast.conf"
+	seed_file /etc/airplay.conf "$SETTINGS/airplay.conf"
+	seed_file /etc/sonos.conf "$SETTINGS/sonos.conf"
+	# One speaker name for every player: PP###### until one is saved on the dashboard.
+	/usr/sbin/pp-speaker-name >/dev/null 2>&1 || true
+	echo "OK"
+	mount_apps
+}
+
+# APPS: read-write JFFS2 for apps uploaded on the dashboard (see /usr/sbin/pp-app).
+# A blank or damaged partition is formatted; an old layout without APPS just
+# leaves /apps read-only, so every app runs its factory copy.
+mount_apps() {
+	printf "Mounting APPS on /apps: "
+	idx=$(find_mtd_index APPS || true)
+	if [ -z "$idx" ]; then
+		echo "none (factory apps only)"
+		return 0
+	fi
+	if ! mount -t jffs2 -o noatime "/dev/mtdblock${idx}" /apps 2>/dev/null; then
+		if [ -x /usr/sbin/flash_eraseall ]; then
+			flash_eraseall -j "/dev/mtd${idx}" >/dev/null 2>&1 || true
+		fi
+		if ! mount -t jffs2 -o noatime "/dev/mtdblock${idx}" /apps; then
+			echo "FAIL"
+			return 0
+		fi
+	fi
+	mkdir -p /apps/bin /apps/prev
+	rm -f /apps/bin/.*.new
+	echo "OK"
+}
+
+stop() {
+	printf "Unmounting /jffs: "
+	umount /apps 2>/dev/null || true
+	umount /jffs 2>/dev/null || true
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

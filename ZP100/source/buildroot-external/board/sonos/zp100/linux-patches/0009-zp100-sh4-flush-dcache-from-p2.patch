@@ -1,0 +1,41 @@
+Flush SH-4 D-cache array from P2 on SH7751R.
+
+flush_dcache_all() wrote the OC address array from P1. On this ZP100
+that hung exec of /sbin/init in tlb_start_vma()/flush_cache_range().
+flush_icache_all() already jumps to uncached space; do the same for
+the D-cache array purge.
+
+--- a/arch/sh/mm/cache-sh4.c
++++ b/arch/sh/mm/cache-sh4.c
+@@ -159,24 +159,31 @@ static void flush_icache_all(void)
+ static void flush_dcache_all(void)
+ {
+ 	unsigned long addr, end_addr, entry_offset;
++	unsigned long flags;
+ 
+ 	end_addr = CACHE_OC_ADDRESS_ARRAY +
+ 		(current_cpu_data.dcache.sets <<
+ 		 current_cpu_data.dcache.entry_shift) *
+ 			current_cpu_data.dcache.ways;
+ 
+ 	entry_offset = 1 << current_cpu_data.dcache.entry_shift;
+ 
++	local_irq_save(flags);
++	jump_to_uncached();
++
+ 	for (addr = CACHE_OC_ADDRESS_ARRAY; addr < end_addr; ) {
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 		__raw_writel(0, addr); addr += entry_offset;
+ 	}
++
++	back_to_cached();
++	local_irq_restore(flags);
+ }
+ 
+ static void sh4_flush_cache_all(void *unused)

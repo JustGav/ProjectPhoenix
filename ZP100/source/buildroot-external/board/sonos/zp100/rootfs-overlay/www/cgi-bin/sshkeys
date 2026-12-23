@@ -1,0 +1,144 @@
+#!/bin/sh
+# /www/cgi-bin/sshkeys - Show or replace root's SSH authorized keys from the web UI,
+# or generate a key pair on the box and hand back the private key once.
+# The keys live on JFFS (/root/.ssh links there) so they survive rootfs updates
+# (install0 erases JFFS, so they do not survive that).
+# Changing them needs the admin password: an SSH key is root on the box.
+# A generated private key is never stored here: it is made in a private temp
+# dir, returned in the response and deleted.
+KEYFILE="${SSH_KEYS_FILE:-/jffs/pp-settings/ssh/authorized_keys}"
+PASSFILE="${ADMIN_PASS_FILE:-/jffs/pp-settings/admin.pass}"
+DROPBEARKEY="${DROPBEARKEY:-dropbearkey}"
+DROPBEARCONVERT="${DROPBEARCONVERT:-dropbearconvert}"
+DEFAULT_PASS="phoenix"
+MAX_KEYS=16
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 16384 ] && n=16384
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+form_val() {
+	raw=$(printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+pass_hash() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
+
+stored_hash() {
+	if [ -r "$PASSFILE" ]; then
+		tr -d '\r\n' < "$PASSFILE"
+	else
+		pass_hash "$DEFAULT_PASS"
+	fi
+}
+
+# One public key per line: type, base64 blob, optional comment.
+# No authorized_keys options (command=, from=...) and no quotes or backslashes.
+KEY_RE='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521) [A-Za-z0-9+/]{16,}={0,3}( [^"\\[:cntrl:]]{0,200})?$'
+
+# Normalise the submitted text: drop CRs, trim, skip blank and # lines.
+clean_keys() { printf '%s\n' "$1" | tr -d '\r' | sed 's/^[ \t]*//; s/[ \t]*$//' | grep -v '^$' | grep -v '^#' || true; }
+
+# emit [EXTRA_JSON]: key list plus optional extra members (",\"k\":v...").
+emit() {
+	extra="${1:-}"
+	hdr "200 OK"
+	if [ -r "$KEYFILE" ]; then
+		# EXTRA via the environment: awk -v would turn its \n escapes into newlines.
+		EXTRA="$extra" awk -v max="$MAX_KEYS" '
+			BEGIN { printf "{\"ok\":true,\"keys\":[" ; n = 0; text = "" }
+			NF >= 2 && n < max {
+				c = ""; for (i = 3; i <= NF; i++) c = c (i > 3 ? " " : "") $i
+				printf "%s{\"type\":\"%s\",\"comment\":\"%s\",\"tail\":\"%s\"}", (n ? "," : ""), $1, c, substr($2, length($2) - 11)
+				text = text $0 "\\n"; n++
+			}
+			END { printf "],\"count\":%d,\"text\":\"%s\"%s}\n", n, text, ENVIRON["EXTRA"] }' "$KEYFILE"
+	else
+		printf '{"ok":true,"keys":[],"count":0,"text":""%s}\n' "$extra"
+	fi
+}
+
+# Make an ed25519 pair, add the public key, and emit with the private key (OpenSSH format).
+generate() {
+	comment=$(form_val comment)
+	[ -n "$comment" ] || comment="zp100-dashboard"
+	printf '%s' "$comment" | grep -Eq '^[A-Za-z0-9._@-]{1,64}$' || fail "400 Bad Request" "invalid_comment"
+	n=0
+	[ -r "$KEYFILE" ] && n=$(grep -c . "$KEYFILE")
+	[ "$n" -lt "$MAX_KEYS" ] || fail "400 Bad Request" "too_many_keys"
+	umask 077
+	tmp=$(mktemp -d /tmp/sshgen.XXXXXX) || fail "500 Internal Server Error" "keygen_failed"
+	trap 'rm -rf "$tmp"' EXIT
+	"$DROPBEARKEY" -t ed25519 -f "$tmp/k.db" -C "$comment" >/dev/null 2>&1 &&
+		"$DROPBEARCONVERT" dropbear openssh "$tmp/k.db" "$tmp/k.ossh" >/dev/null 2>&1 ||
+		fail "500 Internal Server Error" "keygen_failed"
+	pub=$("$DROPBEARKEY" -y -f "$tmp/k.db" 2>/dev/null | grep '^ssh-ed25519 ' | head -n 1)
+	printf '%s\n' "$pub" | grep -Evq "$KEY_RE" && fail "500 Internal Server Error" "keygen_failed"
+	priv=$(awk '{ printf "%s\\n", $0 }' "$tmp/k.ossh")
+	case "$priv" in "-----BEGIN OPENSSH PRIVATE KEY-----"*) ;; *) fail "500 Internal Server Error" "keygen_failed" ;; esac
+	dir=$(dirname "$KEYFILE")
+	mkdir -p "$dir" && chmod 700 "$dir" || fail "500 Internal Server Error" "write_failed"
+	printf '%s\n' "$pub" >> "$KEYFILE" && chmod 600 "$KEYFILE" || fail "500 Internal Server Error" "write_failed"
+	emit ",\"private_key\":\"$priv\",\"public_key\":\"$pub\""
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	emit
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	read_form
+	[ "$(pass_hash "$(form_val password)")" = "$(stored_hash)" ] || fail "401 Unauthorized" "invalid_password"
+	case "$(form_val action)" in
+	set) ;;
+	generate) generate; exit 0 ;;
+	*) fail "400 Bad Request" "unknown_action" ;;
+	esac
+	keys=$(clean_keys "$(form_val keys)")
+	if [ -n "$keys" ]; then
+		bad=$(printf '%s\n' "$keys" | grep -Evc "$KEY_RE" || true)
+		[ "$bad" = "0" ] || fail "400 Bad Request" "invalid_key"
+		[ "$(printf '%s\n' "$keys" | wc -l)" -le "$MAX_KEYS" ] || fail "400 Bad Request" "too_many_keys"
+	fi
+	dir=$(dirname "$KEYFILE")
+	umask 077
+	mkdir -p "$dir" && chmod 700 "$dir" || fail "500 Internal Server Error" "write_failed"
+	tmp="$KEYFILE.tmp.$$"
+	if [ -n "$keys" ]; then printf '%s\n' "$keys" > "$tmp"; else : > "$tmp"; fi || fail "500 Internal Server Error" "write_failed"
+	chmod 600 "$tmp" && mv -f "$tmp" "$KEYFILE" || { rm -f "$tmp"; fail "500 Internal Server Error" "write_failed"; }
+	emit
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

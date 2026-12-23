@@ -1,0 +1,26 @@
+Map ELF PT_LOAD segments without the total_size hole on SH7751R.
+
+The first PT_LOAD normally maps the full image, then elf_map() munmaps
+the hole between text and data. On this ZP100 that munmap hangs in
+unmap_page_range()/flush_cache_range(). Skipping only the munmap left
+the hole mapped, so set_brk() then munmap()'d it and hung the same way
+before create_elf_tables() finished. Map just this segment instead.
+Exec is single-threaded, so the hole stays free for later MAP_FIXED
+loads and BSS.
+
+--- a/fs/binfmt_elf.c
++++ b/fs/binfmt_elf.c
+@@ -392,9 +392,13 @@
+ 	*/
+ 	if (total_size) {
+ 		total_size = ELF_PAGEALIGN(total_size);
++#ifdef CONFIG_CPU_SUBTYPE_SH7751R
++		map_addr = vm_mmap(filep, addr, size, prot, type, off);
++#else
+ 		map_addr = vm_mmap(filep, addr, total_size, prot, type, off);
+ 		if (!BAD_ADDR(map_addr))
+ 			vm_munmap(map_addr+size, total_size-size);
++#endif
+ 	} else
+ 		map_addr = vm_mmap(filep, addr, size, prot, type, off);
+ 

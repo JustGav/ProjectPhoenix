@@ -1,0 +1,19 @@
+SH7750 SCI IRQs share one Linux IRQ. After TX, the driver sets TEIE and
+the muxed handler must clear TEIE on TEI. Without that, TEI stays
+asserted, sci_mpxed_interrupt returns IRQ_NONE, and IRQ 39 is disabled.
+
+--- a/drivers/tty/serial/sh-sci.c
++++ b/drivers/tty/serial/sh-sci.c
+@@ -1900,6 +1900,12 @@
+ 		ret = IRQ_HANDLED;
+ 	}
+ 
++	/* Tx End Interrupt (SCI). TEI stays asserted while TEIE is set. */
++	if (port->type == PORT_SCI &&
++	    (scr_status & SCSCR_TEIE) &&
++	    (ssr_status & SCxSR_TEND(port)))
++		ret = sci_tx_end_interrupt(irq, ptr);
++
+ 	return ret;
+ }
+ 

@@ -1,0 +1,11 @@
+menu "Sonos-SendSpin packages"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/sendspin-cpp/Config.in"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100d/Config.in"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100-ota/Config.in"
+	# BR2_PACKAGE_ZP100_INSTALL
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100-install/Config.in"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100-cast/Config.in"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100-airplay/Config.in"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100-sonos/Config.in"
+	source "$BR2_EXTERNAL_SONOS_SENDSPIN_PATH/package/zp100-dsp/Config.in"
+endmenu

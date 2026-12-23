@@ -1,0 +1,22 @@
+Skip MTD subpartition parser probes on Rincon partitions.
+
+After each driver partition is registered, add_mtd_partitions() calls
+parse_mtd_partitions() with parts[i].types. A NULL types pointer selects
+the default ofpart parser. That parser is not built in, so the kernel
+runs request_module("fixed-partitions") and waits for /sbin/modprobe.
+On ZP100 that wait stalls after the first MTD partition names are
+printed, and the installer never reaches userspace.
+
+The on-flash table has no subpartitions, so point each partition at the
+empty parser list.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c
++++ b/drivers/mtd/nand/raw/nand_rincon.c
+@@ -434,6 +434,7 @@ static int rincon_map_partitions(struct rincon_nand *rn)
+ 					 &kernel_n, &root_n),
+ 			sizeof(rn->part_names[x]));
+ 		rn->parts[x].name = rn->part_names[x];
++		rn->parts[x].types = rincon_part_probe_types;
+ 		rn->parts[x].offset = (u64)s * RINCON_BLOCK_SIZE;
+ 		rn->parts[x].size = (u64)e * RINCON_BLOCK_SIZE;
+ 		rn->nparts++;

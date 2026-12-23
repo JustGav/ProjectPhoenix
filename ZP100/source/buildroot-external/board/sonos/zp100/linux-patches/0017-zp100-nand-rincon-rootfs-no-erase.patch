@@ -1,0 +1,45 @@
+Register the concatenated rootfs MTD as a ROM device.
+
+Linux 6.6 add_mtd_device() rejects a device that has an erase size and
+no _erase callback unless MTD_NO_ERASE is set. The rootfs MTD sets
+MTD_CAP_ROM, which is 0, and leaves _erase NULL, so registration
+returned -EINVAL. rincon_register_root() then reported -ENODEV, the
+driver never set ROOT_DEV, and Linux panicked because it could not
+mount the squashfs.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c
++++ b/drivers/mtd/nand/raw/nand_rincon.c
+@@ -573,7 +573,7 @@
+ 
+ static int rincon_register_root(struct rincon_nand *rn, int start_idx)
+ {
+-	int x, s, e, b, n = 0;
++	int x, s, e, b, n = 0, ret;
+ 	u32 type;
+ 
+ 	for (x = start_idx; x < rn->nparts; x++) {
+@@ -620,7 +620,7 @@
+ 		memset(&rn->root_mtd, 0, sizeof(rn->root_mtd));
+ 		rn->root_mtd.name = "rootfs";
+ 		rn->root_mtd.type = MTD_ROM;
+-		rn->root_mtd.flags = MTD_CAP_ROM;
++		rn->root_mtd.flags = MTD_CAP_ROM | MTD_NO_ERASE;
+ 		rn->root_mtd.size = (u64)rn->root_nblocks * RINCON_BLOCK_SIZE;
+ 		rn->root_mtd.erasesize = RINCON_BLOCK_SIZE;
+ 		rn->root_mtd.writesize = RINCON_PAGE_SIZE;
+@@ -628,9 +628,12 @@
+ 		rn->root_mtd.priv = rn;
+ 		rn->root_mtd.owner = THIS_MODULE;
+ 		rn->root_mtd._read = rincon_root_read;
+-		if (mtd_device_parse_register(&rn->root_mtd, rincon_part_probe_types,
+-					      NULL, NULL, 0))
+-			return -ENODEV;
++		ret = mtd_device_parse_register(&rn->root_mtd, rincon_part_probe_types,
++						NULL, NULL, 0);
++		if (ret) {
++			pr_err("nand_rincon: rootfs register failed (%d)\n", ret);
++			return ret;
++		}
+ 		ROOT_DEV = MKDEV(MTD_BLOCK_MAJOR, rn->root_mtd.index);
+ 		pr_info("nand_rincon: rootfs mtd%d blocks %d size %u\n",
+ 			rn->root_mtd.index, rn->root_nblocks,

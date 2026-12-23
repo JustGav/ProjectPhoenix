@@ -1,0 +1,7 @@
+config BR2_PACKAGE_ZP100_CAST
+	bool "zp100-cast (Project Phoenix Cast audio receiver)"
+	depends on BR2_PACKAGE_MBEDTLS
+	help
+	  Native Cast V2 receiver for the Sonos ZP100. Listens on TLS
+	  port 8009, advertises _googlecast._tcp while enabled, and
+	  plays Default Media Receiver LOAD URLs.

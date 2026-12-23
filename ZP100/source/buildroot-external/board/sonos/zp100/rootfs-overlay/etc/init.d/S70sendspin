@@ -1,0 +1,99 @@
+#!/bin/sh
+# /etc/init.d/S70sendspin - Start/stop the ZP100 SendSpin player from /jffs/pp-settings/sendspin.conf
+
+DAEMON="${SENDSPIN_BIN:-/usr/bin/zp100-sendspin}"
+# An app uploaded on the dashboard (/apps/bin, see pp-app) replaces the factory copy.
+[ -z "${SENDSPIN_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100-sendspin" ] && DAEMON="${PP_APPS_DIR:-/apps}/bin/zp100-sendspin"
+PIDFILE=/var/run/zp100-sendspin.pid
+CONF="${SENDSPIN_CONF:-/jffs/pp-settings/sendspin.conf}"
+LOG=/var/log/zp100-sendspin.log
+MDNS_DIR="${SENDSPIN_MDNS_DIR:-/run/mdns.d}"
+MDNS="$MDNS_DIR/sendspin.service"
+
+name="Sonos ZP100"
+port=8927
+url=""
+unpaired=1
+pairing=0
+enabled=1
+
+# Server-initiated discovery: Music Assistant (or any Sendspin server) looks for
+# _sendspin._tcp with a "path" TXT record and connects to ws://host:port/path.
+# With a server URL configured the player dials out itself, so no advert.
+mdns_publish() {
+	mkdir -p "$MDNS_DIR" || return 0
+	{
+		echo "name $name"
+		echo "type _sendspin._tcp"
+		echo "port $port"
+		echo "txt path=/sendspin"
+		echo "txt name=$name"
+	} > "$MDNS.tmp" && mv -f "$MDNS.tmp" "$MDNS"
+	killall -HUP mdnsd 2>/dev/null || true
+}
+
+mdns_withdraw() {
+	[ -f "$MDNS" ] || return 0
+	rm -f "$MDNS"
+	killall -HUP mdnsd 2>/dev/null || true
+}
+
+load_conf() {
+	[ -r "$CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			name=*) name=${line#name=} ;;
+			port=*) port=${line#port=} ;;
+			url=*) url=${line#url=} ;;
+			unpaired=*) unpaired=${line#unpaired=} ;;
+			pairing=*) pairing=${line#pairing=} ;;
+			enabled=*) enabled=${line#enabled=} ;;
+		esac
+	done < "$CONF"
+}
+
+start() {
+	printf "Starting zp100-sendspin: "
+	mkdir -p /var/run /var/log
+	load_conf
+	# The speaker name is shared with the other players (see pp-speaker-name).
+	shared=$("${PP_SPEAKER_NAME_BIN:-/usr/sbin/pp-speaker-name}" 2>/dev/null) && [ -n "$shared" ] && name=$shared
+	if [ "$enabled" != "1" ]; then
+		echo "disabled"
+		return 0
+	fi
+	if [ ! -x "$DAEMON" ]; then
+		echo "FAIL"
+		return 1
+	fi
+	# The sink is not a setting: "auto" is the DSP when its driver is loaded, else null.
+	set -- -n "$name" -p "$port" -o auto
+	[ -n "$url" ] && set -- "$@" -u "$url"
+	[ "$unpaired" = "1" ] && set -- "$@" -a
+	[ "$pairing" = "1" ] && set -- "$@" -P
+	"$DAEMON" "$@" >>"$LOG" 2>&1 &
+	echo $! > "$PIDFILE"
+	if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		if [ -z "$url" ]; then mdns_publish; else mdns_withdraw; fi
+		echo "OK"
+	else
+		echo "FAIL"
+		return 1
+	fi
+}
+
+stop() {
+	printf "Stopping zp100-sendspin: "
+	start-stop-daemon -K -p "$PIDFILE" -q 2>/dev/null || true
+	rm -f "$PIDFILE"
+	mdns_withdraw
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

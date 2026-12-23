@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * ZP100 TI TMS320VC5402 DSP protocol core.
+ *
+ * This is the part of the driver that talks to the DSP over its 8-bit host
+ * port interface (HPI-8). It has no kernel dependencies, so the same file is
+ * built into the kernel module and into the host test against a simulated
+ * DSP (test/). Everything here was recovered from the stock ZP100
+ * /modules/audiodev.o (dspdev.c), see docs/research/hardware-zp100.md M.10d.
+ *
+ * Locking is the caller's job: every function that touches the HPI must run
+ * under one lock, because HPIA is shared state.
+ */
+#ifndef ZP100_DSP_CORE_H
+#define ZP100_DSP_CORE_H
+
+#ifdef __KERNEL__
+#include <linux/types.h>
+#include <linux/errno.h>
+#include <linux/stddef.h>
+#else
+#include <stddef.h>
+#include <stdint.h>
+#include <errno.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int16_t s16;
+typedef int32_t s32;
+#endif
+
+/* HPI register offsets from the CS1 base (HCNTL1:0 on A3:A2). */
+#define ZDSP_HPIC		0x0	/* control */
+#define ZDSP_HPID_INC		0x4	/* data, HPIA auto-increment */
+#define ZDSP_HPIA		0x8	/* address */
+#define ZDSP_HPID		0xc	/* data, no increment */
+
+#define ZDSP_HPIC_BOOT		0x0101	/* BOB: first byte is the low byte */
+#define ZDSP_HPIC_DSPINT	0x0505	/* BOB | DSPINT: interrupt the DSP */
+#define ZDSP_HPIC_ACK		0x0909	/* BOB | HINT: clear the host interrupt */
+
+/* DSP data memory map used by the stock firmware. */
+#define ZDSP_PARAM_BASE		0x400	/* 20-word parameter block / mailbox */
+#define ZDSP_PARAM_WORDS	20
+#define ZDSP_MBOX_CMD		0x400	/* command word; DSP sets 0x80 when done */
+#define ZDSP_MBOX_RESULT	0x405
+#define ZDSP_MBOX_DONE		0x80
+#define ZDSP_SYS_FLAG		0x406	/* DSP writes 9 when it has booted */
+#define ZDSP_SYS_READY		9
+#define ZDSP_ENTRY_VECTOR	0x007f	/* HPI boot: writing it starts the DSP */
+
+#define ZDSP_Q_ENTRIES		16
+#define ZDSP_Q_WORDS		(3 + ZDSP_Q_ENTRIES * 4)	/* 0x43 */
+#define ZDSP_Q_OCQ		0x414	/* host -> DSP: output chunks */
+#define ZDSP_Q_OCQ_RES		(ZDSP_Q_OCQ + 1 * ZDSP_Q_WORDS)	/* 0x457 */
+#define ZDSP_Q_ICQ		(ZDSP_Q_OCQ + 2 * ZDSP_Q_WORDS)	/* 0x49a */
+#define ZDSP_Q_ICQ_RES		(ZDSP_Q_OCQ + 3 * ZDSP_Q_WORDS)	/* 0x4dd */
+#define ZDSP_OUTBUF		(ZDSP_Q_OCQ + 4 * ZDSP_Q_WORDS)	/* 0x520 */
+#define ZDSP_OUTBUF_WORDS	0x1400
+#define ZDSP_CHUNK_MAX		0x900	/* bytes per output chunk */
+
+/* Queue entry types. */
+#define ZDSP_ENT_OUT		1
+#define ZDSP_ENT_OUT_DONE	0x81
+#define ZDSP_ENT_IN		3
+
+/* Mailbox ("system") commands. Names follow the stock proc table. */
+#define ZDSP_CMD_ODELAY		1
+#define ZDSP_CMD_SYS_CONFIG	4
+#define ZDSP_CMD_SER1_CONFIG	5
+#define ZDSP_CMD_SER2_CONFIG	6
+#define ZDSP_CMD_BEGIN_XFR	7
+#define ZDSP_CMD_FLUSH		8
+#define ZDSP_CMD_TONE		15	/* {0 = bass / 1 = treble, value} */
+#define ZDSP_CMD_VOLUME		22	/* {gain Q15, loudness, KA, KB} */
+#define ZDSP_CMD_RVOLUME	24
+
+/* Stock volume units: index = vol + 12 into a 193-entry Q15 table in
+ * ~0.5 dB steps, so vol -12 is 0 dB, 0 is -6 dB and 180 is silence. */
+#define ZDSP_VOL_MIN		(-12)
+#define ZDSP_VOL_MAX		180
+#define ZDSP_VOL_TABLE		193
+#define ZDSP_LOUD_TABLE		61
+
+/* Firmware file: "ZPDSPFW1", u32 code_words, u16 vol_n, u16 loud_n, then the
+ * code stream, vol table, KA table, KB table (all little-endian u16). A bare
+ * code stream (no magic) is also accepted. The code stream is the stock
+ * embedded format: {count, addr, data[count]}... terminated by count 0. */
+#define ZDSP_FW_MAGIC		"ZPDSPFW1"
+#define ZDSP_FW_HDR		16
+
+struct zdsp_fw {
+	const u8 *code;		/* code stream, LE u16 */
+	u32 code_words;		/* words in the stream incl. the terminator */
+	u32 load_words;		/* data words that will be written */
+	u16 sections;
+	const u8 *vol;		/* NULL if the file has no tables */
+	const u8 *ka;
+	const u8 *kb;
+	u16 vol_n;
+	u16 loud_n;
+};
+
+struct zdsp_stats {
+	u32 bytes_to_dsp;
+	u32 chunks;
+	u32 done_entries;
+	u32 in_acks;
+	u32 ocq_full;
+	u32 unknown_entries;
+	u32 mbox_cmds;
+	u32 mbox_timeouts;
+};
+
+struct zdsp {
+	void *hw;
+	u16 (*rd)(void *hw, unsigned int reg);
+	void (*wr)(void *hw, unsigned int reg, u16 val);
+
+	/* DSP-side output buffer, in DSP word addresses. */
+	u16 ocq, ocq_res, icq, icq_res;
+	u16 sp, ep, rp, wp;
+	int full;
+
+	/* Host ring of PCM bytes; size is a power of two, counters free-run. */
+	u8 *ring;
+	u32 ring_size;
+	u32 ring_head;		/* bytes written by userspace */
+	u32 ring_tail;		/* bytes handed to the DSP */
+
+	/* Volume and tone, stock semantics. */
+	u16 vol_table[ZDSP_VOL_TABLE];
+	u16 ka[ZDSP_LOUD_TABLE];
+	u16 kb[ZDSP_LOUD_TABLE];
+	int have_tables;
+	s32 vol;
+	s32 loudness;
+	s32 bass, treble;	/* requested */
+	s32 dsp_bass, dsp_treble;	/* last sent */
+	u16 vol_idx;
+	u16 max_effect;
+
+	u16 params[ZDSP_PARAM_WORDS];	/* last read-back of 0x400.. */
+	struct zdsp_stats st;
+};
+
+struct zdsp_cmd {
+	u16 cmd;
+	u16 arg[4];
+};
+
+void zdsp_init(struct zdsp *z, void *hw,
+	       u16 (*rd)(void *hw, unsigned int reg),
+	       void (*wr)(void *hw, unsigned int reg, u16 val),
+	       u8 *ring, u32 ring_size);
+
+/* Parse and check a firmware file. err gets a short reason on failure. */
+int zdsp_fw_parse(const u8 *data, size_t len, struct zdsp_fw *fw,
+		  char *err, size_t errlen);
+/* Copy the tables from a parsed file (or build fallback tables). */
+void zdsp_fw_tables(struct zdsp *z, const struct zdsp_fw *fw);
+
+/* Raw HPI access. */
+void zdsp_read(struct zdsp *z, u16 addr, u16 *buf, unsigned int n);
+void zdsp_write(struct zdsp *z, u16 addr, const u16 *buf, unsigned int n);
+u16 zdsp_peek(struct zdsp *z, u16 addr);
+void zdsp_poke(struct zdsp *z, u16 addr, u16 val);
+void zdsp_ack_irq(struct zdsp *z);
+
+/* Boot, step 1: check the port, set up the queues and download the code.
+ * Writing the entry vector (last) starts the DSP. 0, -ENODEV (port check
+ * failed) or -EINVAL (bad image). */
+int zdsp_load(struct zdsp *z, const struct zdsp_fw *fw);
+/* Boot, step 2: poll until this returns ZDSP_SYS_READY. Clears the flag. */
+u16 zdsp_sys_flag(struct zdsp *z);
+/* The three set-up commands stock sends once the DSP is ready. */
+extern const struct zdsp_cmd zdsp_boot_cmds[3];
+
+/* Mailbox: start a command, then poll zdsp_mbox_done() until it is 1. */
+void zdsp_mbox_start(struct zdsp *z, const struct zdsp_cmd *c);
+int zdsp_mbox_done(struct zdsp *z, u16 *result);
+
+/* Queues (exposed for the test). */
+void zdsp_cq_init(struct zdsp *z, u16 q, u16 entries);
+int zdsp_cq_get(struct zdsp *z, u16 q, u16 ent[4]);
+int zdsp_cq_put(struct zdsp *z, u16 q, const u16 ent[4]);
+int zdsp_cq_full(struct zdsp *z, u16 q);
+
+/* Steady state: consume DSP results, answer input requests and push as much
+ * of the host ring into the DSP buffer as fits. Returns 1 if host ring space
+ * was freed (wake writers). */
+int zdsp_service(struct zdsp *z);
+
+/* Host ring helpers. */
+static inline u32 zdsp_ring_fill(const struct zdsp *z)
+{
+	return z->ring_head - z->ring_tail;
+}
+
+static inline u32 zdsp_ring_space(const struct zdsp *z)
+{
+	return z->ring_size - zdsp_ring_fill(z);
+}
+
+/* Contiguous writable bytes at the head (call zdsp_ring_commit after). */
+u32 zdsp_ring_wspan(const struct zdsp *z, u8 **ptr);
+void zdsp_ring_commit(struct zdsp *z, u32 n);
+void zdsp_ring_discard(struct zdsp *z);
+/* Words of PCM queued inside the DSP buffer. */
+u32 zdsp_dsp_buffered(const struct zdsp *z);
+
+/* Volume/tone: fill cmds (max 3) with the mailbox commands to send, in
+ * order, exactly as stock's ioctl 22 / ioctl 15. Returns the count. */
+int zdsp_set_volume(struct zdsp *z, s32 vol, s32 loudness, struct zdsp_cmd *cmds);
+int zdsp_set_tone(struct zdsp *z, int treble, s32 value, struct zdsp_cmd *cmds);
+
+#endif

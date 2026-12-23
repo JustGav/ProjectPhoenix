@@ -1,0 +1,87 @@
+zp100: give the SH7750 SCI and SCIF one Linux IRQ per vector
+
+All four SCI vectors (and all four SCIF vectors) shared one intc enum, so
+intc chained them onto a single IRQ and sh-sci ran in muxed mode. TX never
+worked reliably there, and patch 0012 replaced it with a busy-wait inside
+sci_start_tx (port lock held, IRQs off, ~260 us per byte at 38400), which
+stalled the whole system during console or M16 output.
+
+The stock ZP100 2.4 kernel uses separate SCI IRQs 23/24/25 (ERI/RXI/TXI).
+Do the same: one enum per vector, grouped for the shared IPRB/IPRC field,
+and four IRQ resources per port so sh-sci uses its split handlers.
+
+--- a/arch/sh/kernel/cpu/sh4/setup-sh7750.c	2026-12-22 21:39:03.450881327 +0000
++++ b/arch/sh/kernel/cpu/sh4/setup-sh7750.c	2026-12-22 21:39:03.450918417 +0000
+@@ -42,6 +42,13 @@
+ static struct resource sci_resources[] = {
+ 	DEFINE_RES_MEM(0xffe00000, 0x20),
+ 	DEFINE_RES_IRQ(evt2irq(0x4e0)),
++#ifdef CONFIG_ZP100_HARDWARE
++	/* Separate RXI/TXI/TEI like the stock 2.4 kernel (IRQs 23/24/25);
++	 * sh-sci treats the fourth SCI resource as TEI. */
++	DEFINE_RES_IRQ(evt2irq(0x500)),
++	DEFINE_RES_IRQ(evt2irq(0x520)),
++	DEFINE_RES_IRQ(evt2irq(0x540)),
++#endif
+ };
+ 
+ static struct platform_device sci_device = {
+@@ -62,6 +69,12 @@
+ static struct resource scif_resources[] = {
+ 	DEFINE_RES_MEM(0xffe80000, 0x100),
+ 	DEFINE_RES_IRQ(evt2irq(0x700)),
++#ifdef CONFIG_ZP100_HARDWARE
++	/* ERI, RXI, TXI, BRI in sh-sci order (vectors 0x700/0x720/0x760/0x740). */
++	DEFINE_RES_IRQ(evt2irq(0x720)),
++	DEFINE_RES_IRQ(evt2irq(0x760)),
++	DEFINE_RES_IRQ(evt2irq(0x740)),
++#endif
+ };
+ 
+ static struct platform_device scif_device = {
+@@ -194,10 +207,12 @@
+ 	HUDI, GPIOI, DMAC,
+ 	PCIC0_PCISERR, PCIC1_PCIERR, PCIC1_PCIPWDWN, PCIC1_PCIPWON,
+ 	PCIC1_PCIDMA0, PCIC1_PCIDMA1, PCIC1_PCIDMA2, PCIC1_PCIDMA3,
+-	TMU3, TMU4, TMU0, TMU1, TMU2, RTC, SCI1, SCIF, WDT, REF,
++	TMU3, TMU4, TMU0, TMU1, TMU2, RTC, WDT, REF,
++	SCI1_ERI, SCI1_RXI, SCI1_TXI, SCI1_TEI,
++	SCIF_ERI, SCIF_RXI, SCIF_BRI, SCIF_TXI,
+ 
+ 	/* interrupt groups */
+-	PCIC1,
++	PCIC1, SCI1, SCIF,
+ };
+ 
+ static struct intc_vect vectors[] __initdata = {
+@@ -206,10 +221,12 @@
+ 	INTC_VECT(TMU2, 0x440), INTC_VECT(TMU2, 0x460),
+ 	INTC_VECT(RTC, 0x480), INTC_VECT(RTC, 0x4a0),
+ 	INTC_VECT(RTC, 0x4c0),
+-	INTC_VECT(SCI1, 0x4e0), INTC_VECT(SCI1, 0x500),
+-	INTC_VECT(SCI1, 0x520), INTC_VECT(SCI1, 0x540),
+-	INTC_VECT(SCIF, 0x700), INTC_VECT(SCIF, 0x720),
+-	INTC_VECT(SCIF, 0x740), INTC_VECT(SCIF, 0x760),
++	/* One ID per vector, so each gets its own Linux IRQ instead of being
++	 * chained onto the first (the IPR field is shared via the groups). */
++	INTC_VECT(SCI1_ERI, 0x4e0), INTC_VECT(SCI1_RXI, 0x500),
++	INTC_VECT(SCI1_TXI, 0x520), INTC_VECT(SCI1_TEI, 0x540),
++	INTC_VECT(SCIF_ERI, 0x700), INTC_VECT(SCIF_RXI, 0x720),
++	INTC_VECT(SCIF_BRI, 0x740), INTC_VECT(SCIF_TXI, 0x760),
+ 	INTC_VECT(WDT, 0x560),
+ 	INTC_VECT(REF, 0x580), INTC_VECT(REF, 0x5a0),
+ };
+@@ -224,7 +241,12 @@
+ 						 PCIC1, PCIC0_PCISERR } },
+ };
+ 
+-static DECLARE_INTC_DESC(intc_desc, "sh7750", vectors, NULL,
++static struct intc_group groups[] __initdata = {
++	INTC_GROUP(SCI1, SCI1_ERI, SCI1_RXI, SCI1_TXI, SCI1_TEI),
++	INTC_GROUP(SCIF, SCIF_ERI, SCIF_RXI, SCIF_BRI, SCIF_TXI),
++};
++
++static DECLARE_INTC_DESC(intc_desc, "sh7750", vectors, groups,
+ 			 NULL, prio_registers, NULL);
+ 
+ /* SH7750, SH7750S, SH7751 and SH7091 all have 4-channel DMA controllers */

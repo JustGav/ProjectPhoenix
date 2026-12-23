@@ -1,0 +1,6 @@
+config BR2_PACKAGE_ZP100_SONOS
+	bool "zp100-sonos (Project Phoenix Sonos S1 player)"
+	help
+	  Native Sonos S1 / UPnP player for the Sonos ZP100. Answers SSDP
+	  as a ZonePlayer, serves device and service descriptions and SOAP
+	  control on TCP 1400 while enabled. No Sonos keys or certificates.

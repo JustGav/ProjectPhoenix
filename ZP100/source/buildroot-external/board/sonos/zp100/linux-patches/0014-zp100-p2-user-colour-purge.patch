@@ -1,0 +1,135 @@
+Purge user cache colours from P2 when a page is installed.
+
+The SH7751R in this ZP100 does not set CPU_HAS_P2_FLUSH_BUG, so the
+stock address-array purge stays in P1 and does not drop the line a user
+load hits. File pages are also not present yet at the exec-time walk,
+so fault them in and purge the user colour from the uncached area.
+
+--- a/arch/sh/mm/cache-sh4.c
++++ b/arch/sh/mm/cache-sh4.c
+@@ -94,9 +94,13 @@
+ 	 * All types of SH-4 require PC to be uncached to operate on the I-cache.
+ 	 * Some types of SH-4 require PC to be uncached to operate on the D-cache.
+ 	 */
++#ifdef CONFIG_CPU_SUBTYPE_SH7751R
++	exec_offset = cached_to_uncached;
++#else
+ 	if ((boot_cpu_data.flags & CPU_HAS_P2_FLUSH_BUG) ||
+ 	    (start < CACHE_OC_ADDRESS_ARRAY))
+ 		exec_offset = cached_to_uncached;
++#endif
+ 
+ 	local_irq_save(flags);
+ 	__flush_cache_one(start, phys, exec_offset);
+@@ -228,8 +232,17 @@
+ 	phys = pfn << PAGE_SHIFT;
+ 	page = pfn_to_page(pfn);
+ 
+-	if (cpu_context(smp_processor_id(), vma->vm_mm) == NO_CONTEXT)
++	if (cpu_context(smp_processor_id(), vma->vm_mm) == NO_CONTEXT) {
++		unsigned long p1 = (unsigned long)phys_to_virt(phys);
++
++		flush_cache_one(CACHE_OC_ADDRESS_ARRAY | (p1 & shm_align_mask),
++				phys);
++		flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
++				(address & shm_align_mask), phys);
++		if (vma->vm_flags & VM_EXEC)
++			flush_icache_all();
+ 		return;
++	}
+ 
+ 	pmd = pmd_off(vma->vm_mm, address);
+ 	pte = pte_offset_kernel(pmd, address);
+@@ -399,6 +412,18 @@
+ 	sh4__flush_region_init();
+ }
+ 
++void zp100_purge_user_pfn(unsigned long address, unsigned long pfn, int exec)
++{
++	unsigned long phys = pfn << PAGE_SHIFT;
++	unsigned long p1 = (unsigned long)phys_to_virt(phys);
++
++	flush_cache_one(CACHE_OC_ADDRESS_ARRAY | (p1 & shm_align_mask), phys);
++	flush_cache_one(CACHE_OC_ADDRESS_ARRAY | (address & shm_align_mask),
++			phys);
++	if (exec)
++		flush_icache_all();
++}
++
+ void zp100_purge_mm(struct mm_struct *mm)
+ {
+ 	struct vm_area_struct *vma;
+@@ -409,34 +434,21 @@
+ 		unsigned long addr;
+ 
+ 		for (addr = vma->vm_start; addr < vma->vm_end; addr += PAGE_SIZE) {
+-			pgd_t *pgd = pgd_offset(mm, addr);
+-			p4d_t *p4d;
+-			pud_t *pud;
+-			pmd_t *pmd;
+-			pte_t *ptep;
++			struct page *page = NULL;
++			long ret = get_user_pages_remote(mm, addr, 1, FOLL_FORCE,
++							 &page, NULL);
+ 			unsigned long pfn, phys, p1;
+ 
+-			if (pgd_none(*pgd) || pgd_bad(*pgd))
+-				continue;
+-			p4d = p4d_offset(pgd, addr);
+-			if (p4d_none(*p4d) || p4d_bad(*p4d))
+-				continue;
+-			pud = pud_offset(p4d, addr);
+-			if (pud_none(*pud) || pud_bad(*pud))
+-				continue;
+-			pmd = pmd_offset(pud, addr);
+-			if (pmd_none(*pmd) || pmd_bad(*pmd))
+-				continue;
+-			ptep = pte_offset_kernel(pmd, addr);
+-			if (!pte_present(*ptep))
++			if (ret != 1)
+ 				continue;
+-			pfn = pte_pfn(*ptep);
++			pfn = page_to_pfn(page);
+ 			phys = pfn << PAGE_SHIFT;
+ 			p1 = (unsigned long)phys_to_virt(phys);
+ 			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
+ 					(p1 & shm_align_mask), phys);
+ 			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
+ 					(addr & shm_align_mask), phys);
++			put_page(page);
+ 			pages++;
+ 		}
+ 	}
+--- a/arch/sh/mm/cache.c
++++ b/arch/sh/mm/cache.c
+@@ -138,6 +138,10 @@
+ }
+ EXPORT_SYMBOL(clear_user_highpage);
+ 
++#ifdef CONFIG_CPU_SUBTYPE_SH7751R
++void zp100_purge_user_pfn(unsigned long address, unsigned long pfn, int exec);
++#endif
++
+ void __update_cache(struct vm_area_struct *vma,
+ 		    unsigned long address, pte_t pte)
+ {
+@@ -152,9 +156,19 @@
+ 		if (dirty)
+ 			__flush_purge_region(folio_address(folio),
+ 						folio_size(folio));
++#ifdef CONFIG_CPU_SUBTYPE_SH7751R
++		/*
++		 * folio_address() is the P1 colour. The user mapping that
++		 * is about to be installed has another colour, and a load
++		 * or instruction fetch hits the stale line.
++		 */
++		zp100_purge_user_pfn(address, pfn,
++				     vma && (vma->vm_flags & VM_EXEC));
++#endif
+ 	}
+ }
+ 
++
+ void __flush_anon_page(struct page *page, unsigned long vmaddr)
+ {
+ 	struct folio *folio = page_folio(page);

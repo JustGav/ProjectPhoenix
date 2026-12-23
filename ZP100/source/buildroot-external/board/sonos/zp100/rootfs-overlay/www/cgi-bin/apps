@@ -1,0 +1,105 @@
+#!/bin/sh
+# /www/cgi-bin/apps - per-app updates (see /usr/sbin/pp-app).
+#
+# GET                                   -> pp-app list
+# GET  ?action=check                    -> fetch the repository index, compare versions
+# POST ?app=NAME&action=upload  (body: the raw SH-4 binary, application/octet-stream)
+#                                       -> stop NAME, install, restart, health check
+# POST ?app=NAME&action=update          -> download NAME from the repository, then as upload
+# POST ?app=NAME&action=reset           -> back to the factory copy in the read-only root
+# POST ?action=repo  (form body repo=owner/name[@branch] or https://...; empty = default)
+PP_APP="${PP_APP_BIN:-/usr/sbin/pp-app}"
+TMP_DIR="${PP_APP_TMP:-/tmp}"
+MAX_BYTES="${PP_APP_MAX_BYTES:-4194304}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+query_val() {
+	printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+# Send pp-app's JSON with a status that matches it.
+reply() {
+	case "$1" in
+		*'"ok":true'*) hdr "200 OK" ;;
+		*'"error":"busy"'*) hdr "409 Conflict" ;;
+		*'"error":"clock_not_set"'*|*'"error":"certificate_rejected"'*|*'"error":"not_found"'*|*'"error":"fetch_failed"'*|*'"error":"bad_index"'*|*'"error":"checksum_mismatch"'*|*'"error":"too_large"'*)
+			hdr "502 Bad Gateway" ;;
+		*'"error":"app_did_not_start"'*|*'"error":"no_space"'*|*'"error":"write_failed"'*|*'"error":"no_apps_partition"'*)
+			hdr "500 Internal Server Error" ;;
+		*) hdr "400 Bad Request" ;;
+	esac
+	printf '%s\n' "$1"
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	case "$(query_val action)" in
+		check) reply "$("$PP_APP" check)" ;;
+		*) reply "$("$PP_APP" list)" ;;
+	esac
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	if [ "$(query_val action)" = repo ]; then
+		n="${CONTENT_LENGTH:-0}"
+		case "$n" in ''|*[!0-9]*) n=0 ;; esac
+		[ "$n" -le 1024 ] || fail "413 Payload Too Large" "bad_repo"
+		form=""
+		[ "$n" -gt 0 ] && form=$(head -c "$n" 2>/dev/null)
+		raw=$(printf '%s' "$form" | tr '&' '\n' | sed -n 's/^repo=//p' | head -n 1)
+		reply "$("$PP_APP" set-repo "$(urldecode "$raw")")"
+		exit 0
+	fi
+	app=$(query_val app)
+	case "$app" in ''|*[!a-z0-9-]*) fail "400 Bad Request" "unknown_app" ;; esac
+	case "$(query_val action)" in
+	upload)
+		n="${CONTENT_LENGTH:-0}"
+		case "$n" in ''|*[!0-9]*) n=0 ;; esac
+		[ "$n" -gt 0 ] || fail "400 Bad Request" "empty_upload"
+		[ "$n" -le "$MAX_BYTES" ] || fail "413 Payload Too Large" "bad_size"
+		f="$TMP_DIR/pp-app-upload.$$"
+		trap 'rm -f "$f"' EXIT
+		head -c "$n" > "$f" 2>/dev/null
+		[ "$(wc -c < "$f" | tr -d ' ')" = "$n" ] || fail "400 Bad Request" "short_upload"
+		reply "$("$PP_APP" install "$app" "$f")"
+		;;
+	reset)
+		reply "$("$PP_APP" reset "$app")"
+		;;
+	update)
+		reply "$("$PP_APP" update "$app")"
+		;;
+	*)
+		fail "400 Bad Request" "unknown_action"
+		;;
+	esac
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

@@ -1,0 +1,36 @@
+Keep Rincon MTD partitions when the boot-section scan fails.
+
+A blank or table-less NAND still registers DIAGS/KERNEL/ROOT/JFFS and
+then rincon_select_section() returns -ENODEV. The probe used to
+unregister those partitions, so userspace had no JFFS node to mount
+at /jffs. Leave the partitions in place for the settings filesystem.
+
+This applies after 0015, which already records whether the master MTD
+was registered and otherwise keeps the raw chip for the installer.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c
++++ b/drivers/mtd/nand/raw/nand_rincon.c
+@@ -756,14 +756,16 @@ static int __init nand_rincon_init(void)
+ 	ret = rincon_scan_flash(rincon);
+ 	if (ret) {
+ 		pr_err("nand_rincon: partition scan failed (%d)\n", ret);
+-		if (rincon->mtd_live)
+-			mtd_device_unregister(mtd);
+-		ret = mtd_device_parse_register(mtd, NULL, NULL, NULL, 0);
+-		if (ret) {
+-			pr_err("nand_rincon: raw mtd register failed (%d)\n", ret);
+-			goto err_scan;
++		if (rincon->mtd_live) {
++			pr_info("nand_rincon: keeping MTD partitions for JFFS\n");
++		} else {
++			ret = mtd_device_parse_register(mtd, NULL, NULL, NULL, 0);
++			if (ret) {
++				pr_err("nand_rincon: raw mtd register failed (%d)\n", ret);
++				goto err_scan;
++			}
++			pr_info("nand_rincon: raw chip kept for installer\n");
+ 		}
+-		pr_info("nand_rincon: raw chip kept for installer\n");
+ 	}
+ 	rincon_publish_mdp();
+ 	rincon_release_alecle(rincon);

@@ -1,0 +1,163 @@
+#!/bin/sh
+# /www/cgi-bin/wifi - BusyBox httpd CGI for ZP100 Wi-Fi (wpa_cli) status, scan, connect
+WPA_CLI="${WPA_CLI_BIN:-/usr/sbin/wpa_cli}"
+IFACE="${WIFI_IFACE:-wlan0}"
+WPA_CONF="${WPA_CONF:-/jffs/pp-settings/wpa_supplicant.conf}"
+WIFI_SET="${WIFI_SET:-/jffs/pp-settings/wifi.conf}"
+WIFI_INIT="${WIFI_INIT:-/etc/init.d/S45wifi}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 1024 ] && n=1024
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	s=$(printf '%s' "$1" | sed 's/+/ /g; s/%/\\x/g')
+	printf '%b' "$s"
+}
+
+form_val() {
+	raw=$(printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+json_esc() { printf '%s' "$1" | tr -d '\r\n"\\'; }
+
+wifi_enabled() {
+	enabled=1
+	if [ -r "$WIFI_SET" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			case "$line" in
+				enabled=*) enabled=${line#enabled=} ;;
+			esac
+		done < "$WIFI_SET"
+	fi
+	[ "$enabled" = "1" ]
+}
+
+save_enabled() {
+	mkdir -p "$(dirname "$WIFI_SET")"
+	tmp="${WIFI_SET}.tmp"
+	{
+		echo "# Project Phoenix Wi-Fi enable flag. Written by /cgi-bin/wifi."
+		echo "enabled=$1"
+	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
+	mv "$tmp" "$WIFI_SET" || fail "500 Internal Server Error" "config_write_failed"
+}
+
+apply_enabled() {
+	if [ -x "$WIFI_INIT" ]; then
+		if [ "$1" = "1" ]; then
+			"$WIFI_INIT" start >/dev/null 2>&1 || true
+		else
+			"$WIFI_INIT" stop >/dev/null 2>&1 || true
+		fi
+	fi
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	enabled_json=false
+	wifi_enabled && enabled_json=true
+	st=$("$WPA_CLI" -i "$IFACE" status 2>/dev/null || true)
+	state=$(printf '%s\n' "$st" | sed -n 's/^wpa_state=//p' | head -n 1)
+	ssid=$(printf '%s\n' "$st" | sed -n 's/^ssid=//p' | head -n 1)
+	ip=$(printf '%s\n' "$st" | sed -n 's/^ip_address=//p' | head -n 1)
+	scan=$("$WPA_CLI" -i "$IFACE" scan_results 2>/dev/null | awk 'NR>1 && $5!="" {
+		gsub(/["\\]/, "", $5);
+		printf "%s{\"bssid\":\"%s\",\"freq\":%d,\"rssi\":%d,\"ssid\":\"%s\"}", (c++?",":""), $1, $2+0, $3+0, $5
+	}')
+	[ "$enabled_json" = "true" ] || { state=DISABLED; ssid=""; ip=""; scan=""; }
+	hdr "200 OK"
+	printf '{"ok":true,"iface":"%s","enabled":%s,"state":"%s","ssid":"%s","ip":"%s","networks":[%s]}\n' \
+		"$(json_esc "$IFACE")" "$enabled_json" "$(json_esc "${state:-DISCONNECTED}")" \
+		"$(json_esc "$ssid")" "$(json_esc "$ip")" "$scan"
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	read_form
+	action=$(form_val action)
+	case "$action" in
+	enable)
+		save_enabled 1
+		apply_enabled 1
+		hdr "200 OK"
+		printf '{"ok":true,"action":"enable","enabled":true}\n'
+		;;
+	disable)
+		save_enabled 0
+		apply_enabled 0
+		hdr "200 OK"
+		printf '{"ok":true,"action":"disable","enabled":false}\n'
+		;;
+	scan)
+		wifi_enabled || fail "409 Conflict" "wifi_disabled"
+		# Start the supplicant if it is not running (it answers PONG to ping).
+		if ! "$WPA_CLI" -i "$IFACE" ping 2>/dev/null | grep -q PONG; then
+			[ -x "$WIFI_INIT" ] && "$WIFI_INIT" start >/dev/null 2>&1
+			sleep 1
+		fi
+		res=$("$WPA_CLI" -i "$IFACE" scan 2>/dev/null | tail -n 1)
+		[ "$res" = "OK" ] || fail "503 Service Unavailable" "scan_failed"
+		hdr "200 OK"
+		printf '{"ok":true,"action":"scan","result":"%s"}\n' "$(json_esc "$res")"
+		;;
+	connect)
+		wifi_enabled || fail "409 Conflict" "wifi_disabled"
+		ssid=$(form_val ssid)
+		psk=$(form_val psk)
+		[ -n "$ssid" ] || fail "400 Bad Request" "ssid_required"
+		net_id=$("$WPA_CLI" -i "$IFACE" add_network 2>/dev/null | tail -n 1 | tr -dc '0-9')
+		[ -n "$net_id" ] || fail "500 Internal Server Error" "wpa_add_network_failed"
+		"$WPA_CLI" -i "$IFACE" set_network "$net_id" ssid "\"$ssid\"" >/dev/null 2>&1 || fail "500 Internal Server Error" "wpa_set_ssid_failed"
+		if [ -n "$psk" ]; then
+			"$WPA_CLI" -i "$IFACE" set_network "$net_id" psk "\"$psk\"" >/dev/null 2>&1 || fail "500 Internal Server Error" "wpa_set_psk_failed"
+		else
+			"$WPA_CLI" -i "$IFACE" set_network "$net_id" key_mgmt NONE >/dev/null 2>&1 || true
+		fi
+		"$WPA_CLI" -i "$IFACE" enable_network "$net_id" >/dev/null 2>&1 || true
+		"$WPA_CLI" -i "$IFACE" select_network "$net_id" >/dev/null 2>&1 || true
+		"$WPA_CLI" -i "$IFACE" save_config >/dev/null 2>&1 || true
+		mkdir -p /jffs/pp-settings
+		{
+			echo "ctrl_interface=/var/run/wpa_supplicant"
+			echo "update_config=1"
+			echo "ap_scan=1"
+			echo
+			echo "network={"
+			echo "  ssid=\"$ssid\""
+			if [ -n "$psk" ]; then
+				echo "  psk=\"$psk\""
+			else
+				echo "  key_mgmt=NONE"
+			fi
+			echo "}"
+		} > "$WPA_CONF" || true
+		chmod 600 "$WPA_CONF" 2>/dev/null || true
+		hdr "200 OK"
+		printf '{"ok":true,"action":"connect","net_id":%s,"ssid":"%s"}\n' "$net_id" "$(json_esc "$ssid")"
+		;;
+	*)
+		fail "400 Bad Request" "unknown_action"
+		;;
+	esac
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

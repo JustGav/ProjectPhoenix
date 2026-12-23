@@ -1,0 +1,64 @@
+Compare XZ_SINGLE and XZ_PREALLOC on the root metadata block.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c	2026-12-22 17:22:51.394735678 +0000
++++ b/drivers/mtd/nand/raw/nand_rincon.c	2026-12-22 17:22:51.394758734 +0000
+@@ -659,25 +659,47 @@
+ 			if (!blk || !out) {
+ 				pr_info("nand_rincon: root meta alloc failed\n");
+ 			} else {
++				u8 *aligned = kmalloc(816, GFP_KERNEL);
++
+ 				rr = rincon_root_read(&rn->root_mtd, 0x3e22a7, 818,
+ 						      &got, blk);
+ 				for (i = 0; i < got; i++)
+ 					sum += blk[i];
+ 				pr_info("nand_rincon: root meta read ret %d got %u sum %u %16ph\n",
+ 					rr, (u32)got, sum, blk);
+-				xz = xz_dec_init(XZ_PREALLOC, 65536);
+-				if (!xz) {
+-					pr_info("nand_rincon: xz init failed\n");
++				if (!aligned) {
++					pr_info("nand_rincon: root meta align alloc failed\n");
+ 				} else {
+-					memset(&b, 0, sizeof(b));
+-					b.in = blk + 2;
+-					b.in_size = 816;
+-					b.out = out;
+-					b.out_size = 8192;
+-					xr = xz_dec_run(xz, &b);
+-					pr_info("nand_rincon: xz ret %d in %u out %u\n",
+-						(int)xr, (u32)b.in_pos, (u32)b.out_pos);
+-					xz_dec_end(xz);
++					memcpy(aligned, blk + 2, 816);
++					xz = xz_dec_init(XZ_SINGLE, 0);
++					if (!xz) {
++						pr_info("nand_rincon: xz single init failed\n");
++					} else {
++						memset(&b, 0, sizeof(b));
++						b.in = aligned;
++						b.in_size = 816;
++						b.out = out;
++						b.out_size = 8192;
++						xr = xz_dec_run(xz, &b);
++						pr_info("nand_rincon: xz single ret %d in %u out %u\n",
++							(int)xr, (u32)b.in_pos, (u32)b.out_pos);
++						xz_dec_end(xz);
++					}
++					xz = xz_dec_init(XZ_PREALLOC, 65536);
++					if (!xz) {
++						pr_info("nand_rincon: xz prealloc init failed\n");
++					} else {
++						memset(&b, 0, sizeof(b));
++						b.in = aligned;
++						b.in_size = 816;
++						b.out = out;
++						b.out_size = 8192;
++						xr = xz_dec_run(xz, &b);
++						pr_info("nand_rincon: xz prealloc ret %d in %u out %u\n",
++							(int)xr, (u32)b.in_pos, (u32)b.out_pos);
++						xz_dec_end(xz);
++					}
++					kfree(aligned);
+ 				}
+ 			}
+ 			kfree(blk);

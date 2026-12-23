@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+/*
+ * /dev/dsp_dev ABI for the ZP100 DSP driver (zp100_dsp.ko).
+ *
+ * write(): interleaved stereo signed 16-bit little-endian PCM, any even
+ * length. It blocks while the host ring is full (O_NONBLOCK: EAGAIN). The
+ * DSP plays at the codec rate (44.1 kHz on stock firmware; not yet bench
+ * verified), so senders resample to that.
+ *
+ * ioctl numbers follow the stock audiodev.o ioctl numbers where they match.
+ */
+#ifndef ZP100_DSP_UAPI_H
+#define ZP100_DSP_UAPI_H
+
+#ifdef __KERNEL__
+#include <linux/types.h>
+#include <linux/ioctl.h>
+#else
+#include <stdint.h>
+#include <sys/ioctl.h>
+#endif
+
+#define ZP100_DSP_DEV		"/dev/dsp_dev"
+#define ZP100_DSP_RATE		44100
+
+struct zp100_dsp_volume {
+	int32_t vol;		/* stock units: -12 = 0 dB, 0.5 dB steps, 180 = silent */
+	int32_t loudness;	/* passed to the DSP as the 2nd volume argument */
+};
+
+struct zp100_dsp_tone {
+	int32_t which;		/* 0 = bass, 1 = treble */
+	int32_t value;		/* -10..10 */
+};
+
+struct zp100_dsp_cmd {
+	int32_t cmd;		/* DSP mailbox command */
+	int32_t arg[4];
+	int32_t result;		/* word 0x405 after completion */
+};
+
+#define ZP100_DSP_IOC		'Z'
+#define ZP100_DSP_FLUSH		_IO(ZP100_DSP_IOC, 2)	/* drop queued PCM */
+#define ZP100_DSP_DRAIN		_IO(ZP100_DSP_IOC, 3)	/* wait until played */
+#define ZP100_DSP_GET_DELAY	_IOR(ZP100_DSP_IOC, 11, int32_t)	/* queued bytes */
+#define ZP100_DSP_SET_TONE	_IOW(ZP100_DSP_IOC, 15, struct zp100_dsp_tone)
+#define ZP100_DSP_GET_VOLUME	_IOR(ZP100_DSP_IOC, 21, int32_t)
+#define ZP100_DSP_SET_VOLUME	_IOW(ZP100_DSP_IOC, 22, struct zp100_dsp_volume)
+#define ZP100_DSP_RAW_CMD	_IOWR(ZP100_DSP_IOC, 64, struct zp100_dsp_cmd)	/* CAP_SYS_ADMIN */
+
+#endif

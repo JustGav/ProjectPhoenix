@@ -1,0 +1,61 @@
+#!/bin/sh
+# pp-speaker-name - the one speaker name every player advertises.
+#
+# The name lives in cast.conf (name=), which Cast, AirPlay and Sonos S1 read; SendSpin gets a
+# copy in sendspin.conf. Until a name has been saved on the dashboard (which creates the
+# name-set marker), an empty or shipped default name ("Project Phoenix", "Sonos ZP100") is
+# replaced once by "PP" and six random digits, so each fresh install gets its own name.
+#
+# pp-speaker-name          ensure the name exists, sync SendSpin's copy, print it
+# pp-speaker-name --set N  save N as the chosen name (marks it as set), sync, print it
+SETTINGS="${PP_SETTINGS:-/jffs/pp-settings}"
+CAST_CONF="${CAST_CONF:-$SETTINGS/cast.conf}"
+SS_CONF="${SENDSPIN_CONF:-$SETTINGS/sendspin.conf}"
+MARK="${PP_NAME_MARK:-$(dirname "$CAST_CONF")/name.set}"
+RANDOM_SRC="${PP_RANDOM_SRC:-/dev/urandom}"
+
+conf_get() {
+	[ -r "$1" ] || return 0
+	sed -n "s/^$2=//p" "$1" | tail -n 1
+}
+
+# Replace (or add) key=value in a key=value file, keeping every other line.
+conf_set() {
+	file=$1 key=$2 val=$3
+	[ "$(conf_get "$file" "$key")" = "$val" ] && grep -q "^$key=" "$file" 2>/dev/null && return 0
+	mkdir -p "$(dirname "$file")" || return 1
+	tmp="${file}.tmp"
+	{
+		[ -r "$file" ] && grep -v "^$key=" "$file"
+		printf '%s=%s\n' "$key" "$val"
+	} > "$tmp" || return 1
+	mv "$tmp" "$file"
+}
+
+random_name() {
+	n=$(od -An -N4 -tu4 "$RANDOM_SRC" 2>/dev/null | tr -d ' \n')
+	case "$n" in ''|*[!0-9]*) n=$(date +%s) ;; esac
+	printf 'PP%06d' $((n % 1000000))
+}
+
+name=""
+if [ "${1:-}" = "--set" ]; then
+	name=$2
+	[ -n "$name" ] || { echo "pp-speaker-name: empty name" >&2; exit 2; }
+	conf_set "$CAST_CONF" name "$name" || exit 1
+	mkdir -p "$(dirname "$MARK")" && : > "$MARK"
+else
+	name=$(conf_get "$CAST_CONF" name)
+	if [ ! -e "$MARK" ]; then
+		case "$name" in
+			''|'Project Phoenix'|'Sonos ZP100')
+				name=$(random_name)
+				# A new cast.conf starts with its receiver off, like a fresh install.
+				[ -r "$CAST_CONF" ] || conf_set "$CAST_CONF" enabled 0 || exit 1
+				conf_set "$CAST_CONF" name "$name" || exit 1
+				;;
+		esac
+	fi
+fi
+[ -r "$SS_CONF" ] && { conf_set "$SS_CONF" name "$name" || exit 1; }
+printf '%s\n' "$name"

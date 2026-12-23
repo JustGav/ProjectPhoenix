@@ -1,0 +1,27 @@
+From: ZP100 build <zp100@localhost>
+Subject: [PATCH] platform/time: fall back to CLOCK_MONOTONIC without POSIX timers
+
+Linux built without CONFIG_POSIX_TIMERS rejects CLOCK_MONOTONIC_RAW with EINVAL, so
+platform_time_us() returned a constant and time sync dropped every response.
+Probe once and fall back to CLOCK_MONOTONIC.
+---
+--- a/src/platform/time.h	2026-12-23 10:24:58.785881056 +0000
++++ b/src/platform/time.h	2026-12-23 10:24:58.792986605 +0000
+@@ -59,8 +59,16 @@
+ /// steady_clock elsewhere).
+ inline int64_t platform_time_us() {
+ #if defined(__linux__)
++    // CLOCK_MONOTONIC_RAW needs CONFIG_POSIX_TIMERS; kernels built without it (small embedded
++    // ones) return EINVAL and leave ts zeroed, which stalls every timestamp. Fall back to
++    // CLOCK_MONOTONIC, which every kernel provides, and remember the choice.
++    static const clockid_t clock_id = [] {
++        timespec probe{};
++        return clock_gettime(CLOCK_MONOTONIC_RAW, &probe) == 0 ? CLOCK_MONOTONIC_RAW
++                                                                : CLOCK_MONOTONIC;
++    }();
+     timespec ts{};
+-    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++    clock_gettime(clock_id, &ts);
+     auto now = std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+     return std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+ #else

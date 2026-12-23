@@ -1,0 +1,85 @@
+Name the stage3 APPS and RECOVERY partitions; keep the section count at 1.
+
+The stage3 table is KERNEL, ROOT, JFFS (settings), RECOVERY, APPS:
+- APPS is a second type-64 (JFFS) entry, the read-write apps area. Rincon
+  only votes on KERNEL, ROOT and OPT generations, so a JFFS-type entry is
+  the one kind it leaves alone.
+- RECOVERY is a section-1 KERNEL entry with no ROOT, holding install0 at a
+  lower generation than section 0. Rincon boots it only when section 0
+  fails its checks.
+
+Without this the driver named both JFFS-type partitions "JFFS" and the
+recovery kernel "KERNEL0", and rincon_select_section() counted every JFFS
+entry as a new section, which would index past n[1] if anything followed.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c	2026-12-23 11:51:55.325410158 +0000
++++ b/drivers/mtd/nand/raw/nand_rincon.c	2026-12-23 11:51:55.332281888 +0000
+@@ -425,9 +425,24 @@
+ 	}
+ }
+ 
++/* True when a ROOT follows entry x before the table ends or the next JFFS. */
++static bool rincon_section_has_root(struct rincon_nand *rn, int x)
++{
++	for (x++; x < RINCON_MAX_PARTS; x++) {
++		u32 type = rn->pt.pt_entries[x].pe_type;
++
++		if (type == RINCON_PE_END || type == RINCON_PE_JFFS)
++			return false;
++		if (type == RINCON_PE_ROOT)
++			return true;
++	}
++	return false;
++}
++
+ static int rincon_map_partitions(struct rincon_nand *rn)
+ {
+-	int x, s, e, section = 0, kernel_n = 0, root_n = 0;
++	int x, s, e, section = 0, kernel_n = 0, root_n = 0, jffs_n = 0;
++	const char *name;
+ 
+ 	rn->nparts = 0;
+ 	for (x = 0; x < RINCON_MAX_PARTS; x++) {
+@@ -444,12 +459,20 @@
+ 			s = rn->pt.pt_entries[x].pe_start;
+ 			e = rn->pt.pt_entries[x].pe_nblocks;
+ 		}
+-		if (rn->pt.pt_entries[x].pe_type == RINCON_PE_JFFS)
++		if (rn->pt.pt_entries[x].pe_type == RINCON_PE_JFFS) {
+ 			section = 1;
+-		strscpy(rn->part_names[x],
+-			rincon_part_name(rn->pt.pt_entries[x].pe_type, section,
+-					 &kernel_n, &root_n),
+-			sizeof(rn->part_names[x]));
++			jffs_n++;
++		}
++		name = rincon_part_name(rn->pt.pt_entries[x].pe_type, section,
++					&kernel_n, &root_n);
++		/* stage3: a second JFFS-type entry is the read-write apps area,
++		 * and a section-1 kernel with no ROOT beside it is RECOVERY. */
++		if (rn->pt.pt_entries[x].pe_type == RINCON_PE_JFFS && jffs_n > 1)
++			name = "APPS";
++		else if (rn->pt.pt_entries[x].pe_type == RINCON_PE_KERNEL && section &&
++			 !rincon_section_has_root(rn, x))
++			name = "RECOVERY";
++		strscpy(rn->part_names[x], name, sizeof(rn->part_names[x]));
+ 		rn->parts[x].name = rn->part_names[x];
+ 		rn->parts[x].types = rincon_part_probe_types;
+ 		rn->parts[x].offset = (u64)s * RINCON_BLOCK_SIZE;
+@@ -477,9 +500,13 @@
+ 
+ 	for (x = 0; x < rn->nparts; x++) {
+ 		if (rn->pt.pt_entries[x].pe_type == RINCON_PE_JFFS) {
+-			section++;
+-			boundary = x;
+-			skip = 0;
++			/* Only the first JFFS splits the sections; later JFFS-type
++			 * entries (APPS) must not index past n[1]. */
++			if (section == 0) {
++				section = 1;
++				boundary = x;
++				skip = 0;
++			}
+ 			continue;
+ 		}
+ 		if (skip)

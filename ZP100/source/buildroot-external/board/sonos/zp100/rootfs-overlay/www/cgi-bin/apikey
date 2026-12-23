@@ -1,0 +1,106 @@
+#!/bin/sh
+# /www/cgi-bin/apikey - Show or set the ZP100 HTTP API key from the web UI
+KEYFILE="${API_KEY_FILE:-/jffs/pp-settings/api.key}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 256 ] && n=256
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+form_val() {
+	raw=$(printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+json_esc() { printf '%s' "$1" | tr -d '\r\n"\\'; }
+
+valid_key() {
+	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]{8,64}$'
+}
+
+gen_key() {
+	dd if=/dev/urandom bs=16 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"'
+}
+
+read_key() {
+	[ -r "$KEYFILE" ] || return 1
+	tr -d '\r\n' < "$KEYFILE"
+}
+
+write_key() {
+	mkdir -p "$(dirname "$KEYFILE")"
+	umask 077
+	printf '%s\n' "$1" > "$KEYFILE"
+}
+
+ensure_key() {
+	key=$(read_key || true)
+	if ! valid_key "$key"; then
+		key=$(gen_key)
+		write_key "$key"
+	fi
+	printf '%s' "$key"
+}
+
+emit() {
+	key=$(ensure_key)
+	hdr "200 OK"
+	printf '{"ok":true,"key":"%s"}\n' "$(json_esc "$key")"
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	emit
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	read_form
+	action=$(form_val action)
+	case "$action" in
+	generate)
+		write_key "$(gen_key)"
+		emit
+		;;
+	set)
+		key=$(form_val key)
+		valid_key "$key" || fail "400 Bad Request" "invalid_api_key"
+		write_key "$key"
+		emit
+		;;
+	*)
+		fail "400 Bad Request" "unknown_action"
+		;;
+	esac
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

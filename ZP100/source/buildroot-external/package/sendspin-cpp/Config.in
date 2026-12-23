@@ -1,0 +1,33 @@
+config BR2_PACKAGE_SENDSPIN_CPP
+	bool "sendspin-cpp (Sonos SendSpin player)"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_11 # C++20 required
+	help
+	  C++20 SendSpin multi-room synchronized audio player using
+	  Sendspin/sendspin-cpp (pure-C noise-c ChaChaPoly, IXWebSocket
+	  without TLS/zlib, micro-flac, optional micro-opus).
+
+if BR2_PACKAGE_SENDSPIN_CPP
+
+config BR2_PACKAGE_SENDSPIN_CPP_OPUS
+	bool "Enable Opus codec (micro-opus)"
+	default n
+	help
+	  Disable on ZP100 (SH-4) and Playbar (soft-float e500v2) to save
+	  flash, RAM, and CPU; PCM and FLAC remain enabled.
+
+config BR2_PACKAGE_SENDSPIN_CPP_ALSA
+	bool "Enable ALSA output backend (libasound)"
+	select BR2_PACKAGE_ALSA_LIB
+	default n
+
+config BR2_PACKAGE_SENDSPIN_CPP_SONOS_MMAP_BACKEND
+	bool "Enable Sonos /dev/dsp + /dev/audioctl mmap ring backend"
+	default y
+	help
+	  Drives Sonos proprietary mmap ring-buffer character devices
+	  (/dev/dsp on Playbar Limelight; /dev/dsp_dev on ZP100 Rincon)
+	  with software rate adaptation (Playbar rejects VCxO pull).
+
+endif

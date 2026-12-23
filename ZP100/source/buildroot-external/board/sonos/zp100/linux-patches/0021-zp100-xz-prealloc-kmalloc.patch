@@ -1,0 +1,37 @@
+Keep small XZ PREALLOC dictionaries in the kernel linear map.
+
+--- a/lib/xz/xz_dec_lzma2.c	2026-12-22 17:22:51.394639446 +0000
++++ b/lib/xz/xz_dec_lzma2.c	2026-12-22 17:22:51.394693752 +0000
+@@ -1149,7 +1149,15 @@
+ 	s->dict.size_max = dict_max;
+ 
+ 	if (DEC_IS_PREALLOC(mode)) {
+-		s->dict.buf = vmalloc(dict_max);
++		/*
++		 * SH7751R D-cache aliases have made vmalloc dictionaries
++		 * return corrupt history. Keep the 64 KiB squashfs
++		 * dictionary in the kernel linear map.
++		 */
++		if (dict_max <= 131072)
++			s->dict.buf = kmalloc(dict_max, GFP_KERNEL);
++		else
++			s->dict.buf = vmalloc(dict_max);
+ 		if (s->dict.buf == NULL) {
+ 			kfree(s);
+ 			return NULL;
+@@ -1200,8 +1208,14 @@
+ 
+ XZ_EXTERN void xz_dec_lzma2_end(struct xz_dec_lzma2 *s)
+ {
+-	if (DEC_IS_MULTI(s->dict.mode))
++	if (DEC_IS_PREALLOC(s->dict.mode)) {
++		if (s->dict.size_max <= 131072)
++			kfree(s->dict.buf);
++		else
++			vfree(s->dict.buf);
++	} else if (DEC_IS_DYNALLOC(s->dict.mode)) {
+ 		vfree(s->dict.buf);
++	}
+ 
+ 	kfree(s);
+ }

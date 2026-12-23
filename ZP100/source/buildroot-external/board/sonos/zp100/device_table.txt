@@ -1,0 +1,7 @@
+# Extra static nodes for ZP100 mdev images.
+# BusyBox init opens /dev/null for inittab entries whose id is "null"
+# before mdev or devtmpfs has populated /dev. rdinit=/sbin/init also
+# skips the kernel devtmpfs mount.
+#
+# <name>	<type>	<mode>	<uid>	<gid>	<major>	<minor>	<start>	<inc>	<count>
+/dev/null	c	666	0	0	1	3	-	-	-

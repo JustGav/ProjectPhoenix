@@ -1,0 +1,5 @@
+config BR2_PACKAGE_ZP100_INSTALL
+	bool "zp100-install (Sonos ZP100 SDRAM NAND installer)"
+	help
+	  Minimal RAM installer that fetches the NAND payload over HTTP
+	  and writes the spare_p1 table plus kernel and rootfs.

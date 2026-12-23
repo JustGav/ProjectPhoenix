@@ -1,0 +1,14 @@
+# BusyBox init. ttySC0 is the J1000 UART at 38400.
+# This image installs stage 3 and prints each NAND step here. Getty is not started.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/mount -t devtmpfs devtmpfs /dev
+::sysinit:/bin/mkdir -p /tmp /dev/pts /dev/shm /run /run/lock
+::sysinit:/bin/mount -t devpts devpts /dev/pts
+::sysinit:/bin/mount -t tmpfs -o mode=1777 tmpfs /tmp
+::sysinit:/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+::sysinit:/bin/sh /etc/zp100-stage3-install
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

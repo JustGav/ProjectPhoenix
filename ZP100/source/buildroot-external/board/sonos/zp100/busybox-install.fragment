@@ -1,0 +1,5 @@
+CONFIG_UDHCPC=y
+CONFIG_FEATURE_UDHCPC_RFC3397=y
+# Static non-PIE. Dynamic /sbin/init enters musl _dlstart, whose REL/RELA
+# size stays 0xFFFFFF0F on this ZP100 and the loop never finishes.
+CONFIG_STATIC=y

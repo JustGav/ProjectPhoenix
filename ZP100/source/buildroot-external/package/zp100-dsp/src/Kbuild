@@ -1,0 +1,2 @@
+obj-m := zp100_dsp.o
+zp100_dsp-y := zp100_dsp_main.o zp100_dsp_core.o

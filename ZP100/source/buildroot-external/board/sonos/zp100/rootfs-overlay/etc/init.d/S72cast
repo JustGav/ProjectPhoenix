@@ -1,0 +1,68 @@
+#!/bin/sh
+# /etc/init.d/S72cast - Start/stop the ZP100 Cast daemon from /jffs/pp-settings/cast.conf
+
+DAEMON="${CAST_BIN:-/usr/bin/zp100-cast}"
+# An app uploaded on the dashboard (/apps/bin, see pp-app) replaces the factory copy.
+[ -z "${CAST_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100-cast" ] && DAEMON="${PP_APPS_DIR:-/apps}/bin/zp100-cast"
+PIDFILE="${CAST_PIDFILE:-/var/run/zp100-cast.pid}"
+CONF="${CAST_CONF:-/jffs/pp-settings/cast.conf}"
+STATUS="${CAST_STATUS:-/var/run/zp100-cast.status}"
+LOG="${CAST_LOG:-/var/log/zp100-cast.log}"
+
+enabled=0
+
+load_conf() {
+	enabled=0
+	[ -r "$CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			enabled=*) enabled=${line#enabled=} ;;
+		esac
+	done < "$CONF"
+}
+
+start() {
+	printf "Starting zp100-cast: "
+	mkdir -p /var/run /var/log
+	load_conf
+	if [ "$enabled" != "1" ]; then
+		echo "disabled"
+		return 0
+	fi
+	if [ ! -x "$DAEMON" ]; then
+		echo "FAIL"
+		return 1
+	fi
+	if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		echo "OK"
+		return 0
+	fi
+	"$DAEMON" >>"$LOG" 2>&1 &
+	echo $! > "$PIDFILE"
+	if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		echo "OK"
+	else
+		echo "FAIL"
+		rm -f "$PIDFILE"
+		return 1
+	fi
+}
+
+stop() {
+	printf "Stopping zp100-cast: "
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -K -p "$PIDFILE" -q 2>/dev/null || true
+	elif [ -s "$PIDFILE" ]; then
+		kill "$(cat "$PIDFILE")" 2>/dev/null || true
+	fi
+	rm -f "$PIDFILE" "$STATUS"
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

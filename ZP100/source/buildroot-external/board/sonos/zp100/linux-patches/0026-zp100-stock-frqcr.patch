@@ -1,0 +1,28 @@
+zp100: set the stock 240/80/80 MHz clocks
+
+The stock ZP100 2.4 kernel writes FRQCR = 0x0e11 in its board init
+(CPU 239.99, bus 79.99, module 79.99 MHz in its dmesg). Ours left the
+boot ROM's setting, with the peripheral clock at ~60 MHz. Write the
+stock value before clk_init() and set CONFIG_SH_PCLK_FREQ to 80 MHz.
+
+--- a/arch/sh/boards/mach-r2d/setup.c	2026-12-22 21:39:03.453462065 +0000
++++ b/arch/sh/boards/mach-r2d/setup.c	2026-12-22 21:39:03.453481219 +0000
+@@ -279,9 +279,16 @@
+ 
+ 	printk(KERN_INFO "Sonos ZP100 hardware setup on SH7751R stand-in.\n");
+ 
+-	/* Stock ZP100 CS1 is 8-bit for the DSP. Leave the SCI clock as the
+-	 * bootloader set it: rewriting FRQCR would change the UART baud.
++	/* Stock board init sets FRQCR = 0x0e11: CPU /1, bus /3, peripheral /3
++	 * of the 240 MHz PLL, i.e. 240/80/80 MHz (the boot ROM leaves the
++	 * peripheral clock at ~60 MHz). This runs before clk_init(), and
++	 * CONFIG_SH_PCLK_FREQ=80000000 matches, so SCI baud rates stay right.
+ 	 */
++	printk(KERN_INFO "ZP100: FRQCR 0x%04x -> 0x0e11, MCR 0x%08x\n",
++	       __raw_readw(0xffc00000), __raw_readl(0xff800014));
++	__raw_writew(0x0e11, 0xffc00000);
++
++	/* Stock ZP100 CS1 is 8-bit for the DSP. */
+ 	bcr2 = __raw_readw(0xff800004);
+ 	bcr2 &= ~0x0c;
+ 	bcr2 |= 0x04;

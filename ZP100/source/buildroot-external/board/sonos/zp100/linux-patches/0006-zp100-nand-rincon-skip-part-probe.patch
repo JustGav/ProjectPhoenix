@@ -1,0 +1,47 @@
+Skip MTD partition parser probes in nand_rincon.
+
+mtd_device_register() probes cmdlinepart and ofpart. Those parsers are
+not built in, so parse_mtd_partitions() calls request_module() while
+nand_rincon_init() is still running. On ZP100 that usermodehelper wait
+stalls boot after the partition table is printed, before the SCI console
+can reach userspace.
+
+The driver already supplies the on-flash partition table, so register
+with an empty parser list.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c	2026-12-21 10:51:59.653892899 +0000
++++ b/drivers/mtd/nand/raw/nand_rincon.c	2026-12-21 10:51:59.653920119 +0000
+@@ -63,6 +63,13 @@
+ #define RINCON_TAG_END1		0x19
+ #define RINCON_MDP_MAGIC	0xce10e47d
+ 
++/*
++ * mtd_device_register() probes cmdlinepart/ofpart and calls request_module().
++ * This board already has an on-flash partition table, and those probes stall
++ * in usermodehelper while nand_rincon_init() is still running.
++ */
++static const char * const rincon_part_probe_types[] = { NULL };
++
+ struct rincon_pt_ent {
+ 	u32 pe_type;
+ 	s32 pe_start;
+@@ -604,7 +611,8 @@
+ 		rn->root_mtd.priv = rn;
+ 		rn->root_mtd.owner = THIS_MODULE;
+ 		rn->root_mtd._read = rincon_root_read;
+-		if (mtd_device_register(&rn->root_mtd, NULL, 0))
++		if (mtd_device_parse_register(&rn->root_mtd, rincon_part_probe_types,
++					      NULL, NULL, 0))
+ 			return -ENODEV;
+ 		ROOT_DEV = MKDEV(MTD_BLOCK_MAJOR, rn->root_mtd.index);
+ 		pr_info("nand_rincon: rootfs mtd%d blocks %d size %u\n",
+@@ -666,7 +674,8 @@
+ 	ret = rincon_map_partitions(rn);
+ 	if (ret)
+ 		return ret;
+-	ret = mtd_device_register(rn->mtd, rn->parts, rn->nparts);
++	ret = mtd_device_parse_register(rn->mtd, rincon_part_probe_types, NULL,
++					rn->parts, rn->nparts);
+ 	if (ret)
+ 		return ret;
+ 

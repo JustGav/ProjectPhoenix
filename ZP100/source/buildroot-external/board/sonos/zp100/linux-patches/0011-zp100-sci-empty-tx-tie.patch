@@ -1,0 +1,16 @@
+SH SCI TXI stays asserted while TIE is set. The PORT_SCI empty-buffer
+path clears TE and returns without clearing TIE, so the muxed IRQ
+handler is re-entered forever and userspace UART stops after the first
+write.
+
+--- a/drivers/tty/serial/sh-sci.c
++++ b/drivers/tty/serial/sh-sci.c
+@@ -849,7 +849,7 @@
+ 			xmit->tail = (xmit->tail + 1) & (UART_XMIT_SIZE - 1);
+ 		} else if (port->type == PORT_SCI && uart_circ_empty(xmit)) {
+ 			ctrl = serial_port_in(port, SCSCR);
+-			ctrl &= ~SCSCR_TE;
++			ctrl &= ~(SCSCR_TE | SCSCR_TIE);
+ 			serial_port_out(port, SCSCR, ctrl);
+ 			return;
+ 		} else {

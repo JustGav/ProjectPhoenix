@@ -1,0 +1,68 @@
+#!/bin/sh
+# /etc/init.d/S74sonos - Start/stop the ZP100 Sonos S1 daemon from /jffs/pp-settings/sonos.conf
+
+DAEMON="${SONOS_BIN:-/usr/bin/zp100-sonos}"
+# An app uploaded on the dashboard (/apps/bin, see pp-app) replaces the factory copy.
+[ -z "${SONOS_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100-sonos" ] && DAEMON="${PP_APPS_DIR:-/apps}/bin/zp100-sonos"
+PIDFILE="${SONOS_PIDFILE:-/var/run/zp100-sonos.pid}"
+CONF="${SONOS_CONF:-/jffs/pp-settings/sonos.conf}"
+STATUS="${SONOS_STATUS:-/var/run/zp100-sonos.status}"
+LOG="${SONOS_LOG:-/var/log/zp100-sonos.log}"
+
+enabled=0
+
+load_conf() {
+	enabled=0
+	[ -r "$CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			enabled=*) enabled=${line#enabled=} ;;
+		esac
+	done < "$CONF"
+}
+
+start() {
+	printf "Starting zp100-sonos: "
+	mkdir -p /var/run /var/log
+	load_conf
+	if [ "$enabled" != "1" ]; then
+		echo "disabled"
+		return 0
+	fi
+	if [ ! -x "$DAEMON" ]; then
+		echo "FAIL"
+		return 1
+	fi
+	if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		echo "OK"
+		return 0
+	fi
+	"$DAEMON" >>"$LOG" 2>&1 &
+	echo $! > "$PIDFILE"
+	if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		echo "OK"
+	else
+		echo "FAIL"
+		rm -f "$PIDFILE"
+		return 1
+	fi
+}
+
+stop() {
+	printf "Stopping zp100-sonos: "
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -K -p "$PIDFILE" -q 2>/dev/null || true
+	elif [ -s "$PIDFILE" ]; then
+		kill "$(cat "$PIDFILE")" 2>/dev/null || true
+	fi
+	rm -f "$PIDFILE" "$STATUS"
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

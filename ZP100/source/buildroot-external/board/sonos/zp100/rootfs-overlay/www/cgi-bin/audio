@@ -1,0 +1,67 @@
+#!/bin/sh
+# /www/cgi-bin/audio - BusyBox httpd CGI for ZP100 volume, mute, amp, sub, line-out, line-in
+ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"
+[ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && ZP100D="${PP_APPS_DIR:-/apps}/bin/zp100d"
+ZP_SOCK="${ZP100D_SOCK:-/var/run/zp100d.sock}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 512 ] && n=512
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+form_val() { printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+
+if [ "${REQUEST_METHOD:-GET}" = "GET" ]; then
+	hdr "200 OK"
+	"$ZP100D" --sock "$ZP_SOCK" --ctl status 2>/dev/null || printf '{"ok":false,"error":"zp100d_unreachable"}\n'
+	exit 0
+fi
+
+[ "${REQUEST_METHOD:-}" = "POST" ] || fail "405 Method Not Allowed" "method_not_allowed"
+check_origin || fail "403 Forbidden" "origin_check_failed"
+read_form
+
+cmd=$(form_val cmd)
+val=$(form_val val)
+
+case "$cmd" in
+	set_volume)
+		case "$val" in ''|*[!0-9]*) fail "400 Bad Request" "invalid_volume" ;; esac
+		;;
+	set_mute|set_amp|set_sub|set_linein)
+		case "$val" in 0|1) ;; *) fail "400 Bad Request" "invalid_bool" ;; esac
+		;;
+	set_lineout)
+		case "$val" in fixed|variable) ;; *) fail "400 Bad Request" "invalid_lineout" ;; esac
+		;;
+	set_input)
+		case "$val" in sendspin|linein) ;; *) fail "400 Bad Request" "invalid_input" ;; esac
+		;;
+	set_standby)
+		case "$val" in ''|*[!0-9]*) fail "400 Bad Request" "invalid_standby" ;; esac
+		[ "$val" -ge 0 ] && [ "$val" -le 86400 ] || fail "400 Bad Request" "invalid_standby"
+		;;
+	*)
+		fail "400 Bad Request" "unknown_cmd"
+		;;
+esac
+
+out=$("$ZP100D" --sock "$ZP_SOCK" --ctl "$cmd" "$val" 2>/dev/null)
+[ -n "$out" ] || fail "503 Service Unavailable" "zp100d_unreachable"
+hdr "200 OK"
+printf '%s\n' "$out"

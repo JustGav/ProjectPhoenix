@@ -1,0 +1,42 @@
+Keep the raw NAND device when the partition scan fails.
+
+A factory table that has no section this driver will boot makes
+rincon_scan_flash() return -ENODEV. The probe then unregistered the
+master, so zp100-install had no /dev/mtd node and could not erase or
+program the chip. Register the whole chip again for the installer.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c
++++ b/drivers/mtd/nand/raw/nand_rincon.c
+@@ -107,6 +107,7 @@ struct rincon_nand {
+ 	struct mtd_info root_mtd;
+ 	int *root_pblocks;
+ 	int root_nblocks;
++	int mtd_live;
+ };
+ 
+ static struct rincon_nand *rincon;
+@@ -695,6 +696,7 @@ static int rincon_scan_flash(struct rincon_nand *rn)
+ 					rn->parts, rn->nparts);
+ 	if (ret)
+ 		return ret;
++	rn->mtd_live = 1;
+ 
+ 	start_idx = rincon_select_section(rn);
+ 	if (start_idx < 0)
+@@ -754,8 +756,14 @@ static int __init nand_rincon_init(void)
+ 	ret = rincon_scan_flash(rincon);
+ 	if (ret) {
+ 		pr_err("nand_rincon: partition scan failed (%d)\n", ret);
+-		mtd_device_unregister(mtd);
+-		goto err_scan;
++		if (rincon->mtd_live)
++			mtd_device_unregister(mtd);
++		ret = mtd_device_parse_register(mtd, NULL, NULL, NULL, 0);
++		if (ret) {
++			pr_err("nand_rincon: raw mtd register failed (%d)\n", ret);
++			goto err_scan;
++		}
++		pr_info("nand_rincon: raw chip kept for installer\n");
+ 	}
+ 	rincon_publish_mdp();
+ 	rincon_release_alecle(rincon);

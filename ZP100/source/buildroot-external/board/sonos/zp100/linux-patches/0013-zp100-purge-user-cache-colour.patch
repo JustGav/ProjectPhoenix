@@ -1,0 +1,89 @@
+Purge the user cache colour before entering a new ELF.
+
+On this SH7751R, flush_cache_all() leaves the user virtual colour valid.
+RAM has the new page, and a user load or instruction fetch hits a stale
+line, so /sbin/init dies with SIGILL. Purge the P1 colour and the user
+colour of every present page, then invalidate the I-cache.
+
+--- a/arch/sh/mm/cache-sh4.c
++++ b/arch/sh/mm/cache-sh4.c
+@@ -398,3 +398,48 @@
+ 
+ 	sh4__flush_region_init();
+ }
++
++void zp100_purge_mm(struct mm_struct *mm)
++{
++	struct vm_area_struct *vma;
++	VMA_ITERATOR(vmi, mm, 0);
++	unsigned long pages = 0;
++
++	for_each_vma(vmi, vma) {
++		unsigned long addr;
++
++		for (addr = vma->vm_start; addr < vma->vm_end; addr += PAGE_SIZE) {
++			pgd_t *pgd = pgd_offset(mm, addr);
++			p4d_t *p4d;
++			pud_t *pud;
++			pmd_t *pmd;
++			pte_t *ptep;
++			unsigned long pfn, phys, p1;
++
++			if (pgd_none(*pgd) || pgd_bad(*pgd))
++				continue;
++			p4d = p4d_offset(pgd, addr);
++			if (p4d_none(*p4d) || p4d_bad(*p4d))
++				continue;
++			pud = pud_offset(p4d, addr);
++			if (pud_none(*pud) || pud_bad(*pud))
++				continue;
++			pmd = pmd_offset(pud, addr);
++			if (pmd_none(*pmd) || pmd_bad(*pmd))
++				continue;
++			ptep = pte_offset_kernel(pmd, addr);
++			if (!pte_present(*ptep))
++				continue;
++			pfn = pte_pfn(*ptep);
++			phys = pfn << PAGE_SHIFT;
++			p1 = (unsigned long)phys_to_virt(phys);
++			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
++					(p1 & shm_align_mask), phys);
++			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
++					(addr & shm_align_mask), phys);
++			pages++;
++		}
++	}
++	flush_icache_all();
++	pr_info("zp100 purged user pages %lu\n", pages);
++}
+--- a/fs/binfmt_elf.c
++++ b/fs/binfmt_elf.c
+@@ -171,6 +171,10 @@
+ #define ELF_BASE_PLATFORM NULL
+ #endif
+ 
++#ifdef CONFIG_CPU_SUBTYPE_SH7751R
++void zp100_purge_mm(struct mm_struct *mm);
++#endif
++
+ static int
+ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
+ 		unsigned long interp_load_addr,
+@@ -364,6 +368,17 @@
+ 	/* Put the elf_info on the stack in the right place.  */
+ 	if (copy_to_user(sp, mm->saved_auxv, ei_index * sizeof(elf_addr_t)))
+ 		return -EFAULT;
++#ifdef CONFIG_CPU_SUBTYPE_SH7751R
++	zp100_purge_mm(mm);
++	{
++		unsigned long got = 0;
++
++		if (get_user(got, (unsigned long __user *)bprm->p))
++			pr_info("zp100 argc after purge fault\n");
++		else
++			pr_info("zp100 argc after purge %lu\n", got);
++	}
++#endif
+ 	return 0;
+ }
+ 

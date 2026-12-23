@@ -1,0 +1,346 @@
+--- a/drivers/net/ethernet/realtek/8139cp.c
++++ b/drivers/net/ethernet/realtek/8139cp.c
+@@ -77,6 +77,7 @@
+ #include <asm/io.h>
+ #include <asm/irq.h>
+ #include <linux/uaccess.h>
++#include <linux/timer.h>
+ 
+ /* These identify the driver base version and may not be removed. */
+ static char version[] =
+@@ -350,6 +351,12 @@
+ 	dma_addr_t		ring_dma;
+ 
+ 	struct mii_if_info	mii_if;
++#ifdef CONFIG_ZP100_HARDWARE
++	int			min_phy;
++	int			max_phy;
++	int			zp100_last_phy;
++	struct timer_list	zp100_watchdog;
++#endif
+ };
+ 
+ #define cpr8(reg)	readb(cp->regs + (reg))
+@@ -375,6 +382,12 @@
+ static void __cp_set_rx_mode (struct net_device *dev);
+ static void cp_tx (struct cp_private *cp);
+ static void cp_clean_rings (struct cp_private *cp);
++#ifdef CONFIG_ZP100_HARDWARE
++static void zp100_mii_external_mode(struct net_device *dev);
++static void zp100_apply_mdp_mac(struct net_device *dev);
++static void zp100_mii_setup(struct net_device *dev);
++static void zp100_check_link(struct net_device *dev, bool init_media);
++#endif
+ #ifdef CONFIG_NET_POLL_CONTROLLER
+ static void cp_poll_controller(struct net_device *dev);
+ #endif
+@@ -609,7 +622,11 @@
+ 	if (status & (TxOK | TxErr | TxEmpty | SWInt))
+ 		cp_tx(cp);
+ 	if (status & LinkChg)
++#ifdef CONFIG_ZP100_HARDWARE
++		zp100_check_link(dev, false);
++#else
+ 		mii_check_media(&cp->mii_if, netif_msg_link(cp), false);
++#endif
+ 
+ 
+ 	if (status & PciErr) {
+@@ -1053,6 +1070,9 @@
+ 	cpw16(MultiIntr, 0);
+ 
+ 	cpw8_f(Cfg9346, Cfg9346_Lock);
++#ifdef CONFIG_ZP100_HARDWARE
++	zp100_mii_external_mode(dev);
++#endif
+ }
+ 
+ static int cp_refill_rx(struct cp_private *cp)
+@@ -1199,7 +1219,13 @@
+ 	cp_enable_irq(cp);
+ 
+ 	netif_carrier_off(dev);
++#ifdef CONFIG_ZP100_HARDWARE
++	zp100_apply_mdp_mac(dev);
++	zp100_mii_setup(dev);
++	zp100_check_link(dev, true);
++#else
+ 	mii_check_media(&cp->mii_if, netif_msg_link(cp), true);
++#endif
+ 	netif_start_queue(dev);
+ 
+ 	return 0;
+@@ -1300,12 +1326,99 @@
+ 	0
+ };
+ 
++#ifdef CONFIG_ZP100_HARDWARE
++/*
++ * ZP100 RTL8139C+ sits in front of a KS8995 switch. Stock 2.4 8139cp
++ * bit-bangs MDIO at BAR+0xFC and scans PHY addresses 1-4, or 0x10-0x14
++ * on Redrocks. Mainline 8139cp only maps the internal PHY registers.
++ */
++#define ZP100_MDIO_DIR		0x08000000
++#define ZP100_MDIO_DATA_OUT	0x04000000
++#define ZP100_MDIO_DATA_IN	0x02000000
++#define ZP100_MDIO_CLK		0x01000000
++#define ZP100_MDIO_WRITE0	(ZP100_MDIO_DIR)
++#define ZP100_MDIO_WRITE1	(ZP100_MDIO_DIR | ZP100_MDIO_DATA_OUT)
++#define ZP100_MII_EXTERNAL_ENABLE	0x80
++#define ZP100_MII_STAT_LINK_UP	0x04
++#define ZP100_MII_CTL_SPEED_100M	0x2000
++#define ZP100_MII_CTL_FD		0x1000
++#define ZP100_SUBMODEL_REDROCKS	16
++#define ZP100_WATCHDOG_JIFFIES	(2 * HZ)
++
++extern int zp100_mdp_copy_serial(u8 mac[6]);
++extern u32 zp100_mdp_get_submodel(void);
++
++static void zp100_mdio_delay(void __iomem *mdio_addr)
++{
++	readl(mdio_addr);
++}
++
++static void zp100_mdio_sync(void __iomem *mdio_addr)
++{
++	int i;
++
++	for (i = 32; i >= 0; i--) {
++		writel(ZP100_MDIO_WRITE1, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++		writel(ZP100_MDIO_WRITE1 | ZP100_MDIO_CLK, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++	}
++}
++
++static void zp100_mii_external_mode(struct net_device *dev)
++{
++	struct cp_private *cp = netdev_priv(dev);
++
++	cpw16(BasicModeStatus, ZP100_MII_EXTERNAL_ENABLE);
++}
++
++static void zp100_apply_mdp_mac(struct net_device *dev)
++{
++	u8 mac[6];
++
++	if (!zp100_mdp_copy_serial(mac))
++		eth_hw_addr_set(dev, mac);
++}
++#endif
++
+ static int mdio_read(struct net_device *dev, int phy_id, int location)
+ {
+ 	struct cp_private *cp = netdev_priv(dev);
++#ifdef CONFIG_ZP100_HARDWARE
++	void __iomem *mdio_addr;
++	int mii_cmd = (0xf6 << 10) | (phy_id << 5) | location;
++	int retval = 0;
++	int i;
+ 
++	if (location > 31)
++		return 0;
++	if (phy_id > 31)
++		return location < 8 && mii_2_8139_map[location] ?
++		       readw(cp->regs + mii_2_8139_map[location]) : 0;
++
++	mdio_addr = cp->regs + 0xFC;
++	zp100_mdio_sync(mdio_addr);
++	for (i = 15; i >= 0; i--) {
++		int dataval = (mii_cmd & (1 << i)) ? ZP100_MDIO_DATA_OUT : 0;
++
++		writel(ZP100_MDIO_DIR | dataval, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++		writel(ZP100_MDIO_DIR | dataval | ZP100_MDIO_CLK, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++	}
++	for (i = 19; i > 0; i--) {
++		writel(0, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++		retval = (retval << 1) |
++			 ((readl(mdio_addr) & ZP100_MDIO_DATA_IN) ? 1 : 0);
++		writel(ZP100_MDIO_CLK, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++	}
++	return (retval >> 1) & 0xffff;
++#else
+ 	return location < 8 && mii_2_8139_map[location] ?
+ 	       readw(cp->regs + mii_2_8139_map[location]) : 0;
++#endif
+ }
+ 
+ 
+@@ -1313,15 +1426,127 @@
+ 		       int value)
+ {
+ 	struct cp_private *cp = netdev_priv(dev);
++#ifdef CONFIG_ZP100_HARDWARE
++	void __iomem *mdio_addr;
++	int mii_cmd = (0x5002 << 16) | (phy_id << 23) | (location << 18) | value;
++	int i;
+ 
++	if (location > 31)
++		return;
++	if (phy_id > 31) {
++		if (location == 0) {
++			cpw8(Cfg9346, Cfg9346_Unlock);
++			cpw16(BasicModeCtrl, value);
++			cpw8(Cfg9346, Cfg9346_Lock);
++		} else if (location < 8 && mii_2_8139_map[location])
++			cpw16(mii_2_8139_map[location], value);
++		return;
++	}
++
++	mdio_addr = cp->regs + 0xFC;
++	zp100_mdio_sync(mdio_addr);
++	for (i = 31; i >= 0; i--) {
++		int dataval = (mii_cmd & (1 << i)) ? ZP100_MDIO_WRITE1 :
++						     ZP100_MDIO_WRITE0;
++
++		writel(dataval, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++		writel(dataval | ZP100_MDIO_CLK, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++	}
++	for (i = 2; i > 0; i--) {
++		writel(0, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++		writel(ZP100_MDIO_CLK, mdio_addr);
++		zp100_mdio_delay(mdio_addr);
++	}
++#else
+ 	if (location == 0) {
+ 		cpw8(Cfg9346, Cfg9346_Unlock);
+ 		cpw16(BasicModeCtrl, value);
+ 		cpw8(Cfg9346, Cfg9346_Lock);
+ 	} else if (location < 8 && mii_2_8139_map[location])
+ 		cpw16(mii_2_8139_map[location], value);
++#endif
++}
++
++#ifdef CONFIG_ZP100_HARDWARE
++static void zp100_mii_setup(struct net_device *dev)
++{
++	struct cp_private *cp = netdev_priv(dev);
++
++	if (zp100_mdp_get_submodel() == ZP100_SUBMODEL_REDROCKS) {
++		cp->min_phy = 0x10;
++		cp->max_phy = 0x14;
++	} else {
++		cp->min_phy = 1;
++		cp->max_phy = 4;
++	}
++	cp->mii_if.phy_id = cp->min_phy;
++	cp->zp100_last_phy = -1;
++}
++
++static int zp100_mii_port_scan(struct net_device *dev)
++{
++	struct cp_private *cp = netdev_priv(dev);
++	int i, stat, ctl, val;
++	int sav_val = 0, sav_indx = -1;
++
++	for (i = cp->min_phy; i <= cp->max_phy; i++) {
++		stat = mdio_read(dev, i, MII_BMSR);
++		if (stat == 0xffff || stat == 0x0000)
++			continue;
++		if ((stat & ZP100_MII_STAT_LINK_UP) == 0)
++			continue;
++
++		val = 0;
++		ctl = mdio_read(dev, i, MII_BMCR);
++		if (ctl & ZP100_MII_CTL_SPEED_100M)
++			val |= 2;
++		if (ctl & ZP100_MII_CTL_FD)
++			val |= 1;
++		if (val > sav_val) {
++			sav_val = val;
++			sav_indx = i;
++		}
++	}
++
++	if (sav_indx >= 0) {
++		if (sav_indx != cp->zp100_last_phy) {
++			netdev_info(dev,
++				    "RTL8139CP - MII_PORT_SCAN: new link: %d speed %s duplex %s\n",
++				    sav_indx - cp->min_phy,
++				    sav_val & 2 ? "100Mbps" : "10Mbps",
++				    sav_val & 1 ? "full" : "half");
++			cp->zp100_last_phy = sav_indx;
++		}
++		cp->mii_if.phy_id = sav_indx;
++	} else if (cp->zp100_last_phy != -2) {
++		cp->zp100_last_phy = -2;
++		cp->mii_if.phy_id = cp->min_phy;
++		netdev_info(dev, "RTL8139CP - No MII transceivers active\n");
++	}
++	return sav_indx;
+ }
+ 
++static void zp100_check_link(struct net_device *dev, bool init_media)
++{
++	struct cp_private *cp = netdev_priv(dev);
++
++	zp100_mii_port_scan(dev);
++	mii_check_media(&cp->mii_if, netif_msg_link(cp), init_media);
++}
++
++static void zp100_watchdog(struct timer_list *t)
++{
++	struct cp_private *cp = from_timer(cp, t, zp100_watchdog);
++
++	if (netif_running(cp->dev))
++		zp100_check_link(cp->dev, false);
++	mod_timer(&cp->zp100_watchdog, jiffies + ZP100_WATCHDOG_JIFFIES);
++}
++#endif
++
+ /* Set the ethtool Wake-on-LAN settings */
+ static int netdev_set_wol (struct cp_private *cp,
+ 			   const struct ethtool_wolinfo *wol)
+@@ -1984,6 +2209,9 @@
+ 	for (i = 0; i < 3; i++)
+ 		addr[i] = cpu_to_le16(read_eeprom (regs, i + 7, addr_len));
+ 	eth_hw_addr_set(dev, (u8 *)addr);
++#ifdef CONFIG_ZP100_HARDWARE
++	zp100_apply_mdp_mac(dev);
++#endif
+ 
+ 	dev->netdev_ops = &cp_netdev_ops;
+ 	netif_napi_add_weight(dev, &cp->napi, cp_rx_poll, 16);
+@@ -2017,6 +2245,13 @@
+ 	/* enable busmastering and memory-write-invalidate */
+ 	pci_set_master(pdev);
+ 
++#ifdef CONFIG_ZP100_HARDWARE
++	zp100_mii_setup(dev);
++	zp100_mii_external_mode(dev);
++	timer_setup(&cp->zp100_watchdog, zp100_watchdog, 0);
++	mod_timer(&cp->zp100_watchdog, jiffies + ZP100_WATCHDOG_JIFFIES);
++#endif
++
+ 	if (cp->wol_enabled)
+ 		cp_set_d3_state (cp);
+ 
+@@ -2041,6 +2276,9 @@
+ 	struct cp_private *cp = netdev_priv(dev);
+ 
+ 	unregister_netdev(dev);
++#ifdef CONFIG_ZP100_HARDWARE
++	del_timer_sync(&cp->zp100_watchdog);
++#endif
+ 	iounmap(cp->regs);
+ 	if (cp->wol_enabled)
+ 		pci_set_power_state (pdev, PCI_D0);
+@@ -2094,7 +2332,11 @@
+ 
+ 	spin_lock_irqsave (&cp->lock, flags);
+ 
++#ifdef CONFIG_ZP100_HARDWARE
++	zp100_check_link(dev, false);
++#else
+ 	mii_check_media(&cp->mii_if, netif_msg_link(cp), false);
++#endif
+ 
+ 	spin_unlock_irqrestore (&cp->lock, flags);
+ 

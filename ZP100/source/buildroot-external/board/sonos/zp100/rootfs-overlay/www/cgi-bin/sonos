@@ -1,0 +1,182 @@
+#!/bin/sh
+# /www/cgi-bin/sonos - BusyBox httpd CGI for Sonos S1 player settings
+CONF="${SONOS_CONF:-/jffs/pp-settings/sonos.conf}"
+CAST_CONF="${CAST_CONF:-/jffs/pp-settings/cast.conf}"
+INIT="${SONOS_INIT:-/etc/init.d/S74sonos}"
+BIN="${SONOS_BIN:-/usr/bin/zp100-sonos}"
+PIDFILE="${SONOS_PIDFILE:-/var/run/zp100-sonos.pid}"
+STATUS="${SONOS_STATUS:-/var/run/zp100-sonos.status}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 1024 ] && n=1024
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+form_val() {
+	raw=$(printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+json_esc() { printf '%s' "$1" | tr -d '\r\n"\\'; }
+
+name="Project Phoenix"
+enabled=0
+cast_enabled=0
+playing=0
+error=""
+
+load_conf() {
+	enabled=0
+	[ -r "$CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			enabled=*) enabled=${line#enabled=} ;;
+		esac
+	done < "$CONF"
+	[ "$enabled" = "1" ] || enabled=0
+}
+
+load_name() {
+	name="Project Phoenix"
+	cast_enabled=0
+	[ -r "$CAST_CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			name=*) name=${line#name=} ;;
+			enabled=*) cast_enabled=${line#enabled=} ;;
+		esac
+	done < "$CAST_CONF"
+	[ "$cast_enabled" = "1" ] || cast_enabled=0
+	[ -n "$name" ] || name="Project Phoenix"
+}
+
+load_status() {
+	playing=0
+	ready=0
+	error=""
+	[ -r "$STATUS" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			playing=*) playing=${line#playing=} ;;
+			running=*) ready=${line#running=} ;;
+			error=*) error=${line#error=} ;;
+		esac
+	done < "$STATUS"
+	[ "$playing" = "1" ] || playing=0
+}
+
+daemon_running() {
+	if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		return 0
+	fi
+	pidof zp100-sonos >/dev/null 2>&1
+}
+
+emit_status() {
+	load_conf
+	load_name
+	load_status
+	running=false
+	daemon_running && running=true
+	playing_json=false
+	[ "$playing" = "1" ] && playing_json=true
+	enabled_json=false
+	[ "$enabled" = "1" ] && enabled_json=true
+	# ready: start-up finished (keys made, listening); running alone may still be starting.
+	ready_json=false
+	[ "$running" = true ] && [ "$ready" = "1" ] && ready_json=true
+	hdr "200 OK"
+	printf '{"ok":true,"enabled":%s,"running":%s,"ready":%s,"playing":%s,"name":"%s","error":"%s"}\n' \
+		"$enabled_json" "$running" "$ready_json" "$playing_json" "$(json_esc "$name")" "$(json_esc "$error")"
+}
+
+valid_name() {
+	[ -n "$1" ] || return 1
+	[ "${#1}" -le 64 ] || return 1
+	printf '%s' "$1" | grep -q '["\\]' && return 1
+	return 0
+}
+
+save_conf() {
+	mkdir -p "$(dirname "$CONF")"
+	tmp="${CONF}.tmp"
+	{
+		echo "# Project Phoenix Sonos S1 settings. Written by /cgi-bin/sonos."
+		echo "enabled=$1"
+	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
+	mv "$tmp" "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+}
+
+save_name() {
+	mkdir -p "$(dirname "$CAST_CONF")"
+	tmp="${CAST_CONF}.tmp"
+	{
+		echo "# Project Phoenix Cast speaker settings. Written by /cgi-bin/cast."
+		echo "enabled=$1"
+		echo "name=$2"
+	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
+	mv "$tmp" "$CAST_CONF" || fail "500 Internal Server Error" "config_write_failed"
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	emit_status
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	read_form
+	load_conf
+	load_name
+	name_in=$(form_val name)
+	enabled_in=$(form_val enabled)
+	[ -n "$name_in" ] && name=$name_in
+	[ -n "$enabled_in" ] && enabled=$enabled_in
+	valid_name "$name" || fail "400 Bad Request" "invalid_name"
+	case "$enabled" in 0|1) ;; *) fail "400 Bad Request" "invalid_enabled" ;; esac
+	save_conf "$enabled"
+	[ -n "$name_in" ] && save_name "$cast_enabled" "$name"
+	if [ "$enabled" = "1" ]; then
+		if [ ! -x "$INIT" ] || ! "$INIT" start >/dev/null 2>&1; then
+			save_conf 0
+			fail "500 Internal Server Error" "sonos_start_failed"
+		fi
+	elif [ -x "$INIT" ]; then
+		"$INIT" stop >/dev/null 2>&1 || true
+	fi
+	emit_status
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

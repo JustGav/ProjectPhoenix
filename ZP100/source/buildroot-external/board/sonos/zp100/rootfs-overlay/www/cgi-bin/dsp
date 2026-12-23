@@ -1,0 +1,290 @@
+#!/bin/sh
+# /www/cgi-bin/dsp - Store Project Phoenix DSP profiles for later hardware apply
+CONF="${DSP_CONF:-/jffs/pp-settings/dsp.conf}"
+PRESETDIR="${DSP_PRESET_DIR:-/jffs/pp-settings/dsp-presets}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 1024 ] && n=1024
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+form_val() {
+	raw=$(printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+json_esc() { printf '%s' "$1" | tr -d '\r\n"\\'; }
+
+preset=flat
+bass=0
+treble=0
+loudness=0
+eq60=0
+eq250=0
+eq1k=0
+eq4k=0
+eq12k=0
+shaper=0
+
+set_defaults() {
+	preset=flat
+	bass=0
+	treble=0
+	loudness=0
+	eq60=0
+	eq250=0
+	eq1k=0
+	eq4k=0
+	eq12k=0
+	shaper=0
+}
+
+load_file() {
+	file="$1"
+	[ -r "$file" ] || return 1
+	set_defaults
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			preset=*) preset=${line#preset=} ;;
+			bass=*) bass=${line#bass=} ;;
+			treble=*) treble=${line#treble=} ;;
+			loudness=*) loudness=${line#loudness=} ;;
+			eq60=*) eq60=${line#eq60=} ;;
+			eq250=*) eq250=${line#eq250=} ;;
+			eq1k=*) eq1k=${line#eq1k=} ;;
+			eq4k=*) eq4k=${line#eq4k=} ;;
+			eq12k=*) eq12k=${line#eq12k=} ;;
+			shaper=*) shaper=${line#shaper=} ;;
+		esac
+	done < "$file"
+	return 0
+}
+
+load_conf() {
+	load_file "$CONF" || set_defaults
+}
+
+apply_builtin() {
+	case "$1" in
+		flat)
+			set_defaults
+			;;
+		bass)
+			preset=bass
+			bass=6; treble=0; loudness=0
+			eq60=5; eq250=3; eq1k=0; eq4k=0; eq12k=0
+			shaper=20
+			;;
+		vocal)
+			preset=vocal
+			bass=-2; treble=2; loudness=0
+			eq60=-2; eq250=1; eq1k=4; eq4k=3; eq12k=1
+			shaper=15
+			;;
+		night)
+			preset=night
+			bass=-3; treble=-2; loudness=1
+			eq60=-4; eq250=-1; eq1k=0; eq4k=-1; eq12k=-3
+			shaper=40
+			;;
+		loudness)
+			preset=loudness
+			bass=3; treble=2; loudness=1
+			eq60=2; eq250=1; eq1k=0; eq4k=1; eq12k=2
+			shaper=25
+			;;
+		*)
+			return 1
+			;;
+	esac
+	return 0
+}
+
+is_builtin() {
+	case "$1" in
+		flat|bass|vocal|night|loudness) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+valid_tone() {
+	case "$1" in
+		''|*[!0-9-]*) return 1 ;;
+	esac
+	[ "$1" -ge -10 ] && [ "$1" -le 10 ]
+}
+
+valid_shaper() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -ge 0 ] && [ "$1" -le 100 ]
+}
+
+valid_name() {
+	[ -n "$1" ] || return 1
+	[ "${#1}" -le 32 ] || return 1
+	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._ -]+$'
+}
+
+write_profile() {
+	file="$1"
+	mkdir -p "$(dirname "$file")"
+	tmp="${file}.tmp"
+	{
+		echo "# Project Phoenix DSP profile. Written by /cgi-bin/dsp."
+		echo "preset=$preset"
+		echo "bass=$bass"
+		echo "treble=$treble"
+		echo "loudness=$loudness"
+		echo "eq60=$eq60"
+		echo "eq250=$eq250"
+		echo "eq1k=$eq1k"
+		echo "eq4k=$eq4k"
+		echo "eq12k=$eq12k"
+		echo "shaper=$shaper"
+	} > "$tmp" || return 1
+	mv "$tmp" "$file"
+}
+
+custom_json() {
+	first=1
+	printf '['
+	if [ -d "$PRESETDIR" ]; then
+		for f in "$PRESETDIR"/*.conf; do
+			[ -f "$f" ] || continue
+			name=$(basename "$f" .conf)
+			[ "$first" -eq 1 ] || printf ','
+			first=0
+			printf '"%s"' "$(json_esc "$name")"
+		done
+	fi
+	printf ']'
+}
+
+emit_status() {
+	load_conf
+	loud_json=false
+	[ "$loudness" = "1" ] && loud_json=true
+	hdr "200 OK"
+	printf '{"ok":true,"applied":false,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"eq60":%s,"eq250":%s,"eq1k":%s,"eq4k":%s,"eq12k":%s,"shaper":%s,"presets":["flat","bass","vocal","night","loudness"],"custom":' \
+		"$(json_esc "$preset")" "$bass" "$treble" "$loud_json" \
+		"$eq60" "$eq250" "$eq1k" "$eq4k" "$eq12k" "$shaper"
+	custom_json
+	printf '}\n'
+}
+
+read_profile_form() {
+	bass=$(form_val bass)
+	treble=$(form_val treble)
+	loudness=$(form_val loudness)
+	eq60=$(form_val eq60)
+	eq250=$(form_val eq250)
+	eq1k=$(form_val eq1k)
+	eq4k=$(form_val eq4k)
+	eq12k=$(form_val eq12k)
+	shaper=$(form_val shaper)
+	preset=$(form_val preset)
+	[ -n "$preset" ] || preset=custom
+	valid_tone "$bass" || fail "400 Bad Request" "invalid_bass"
+	valid_tone "$treble" || fail "400 Bad Request" "invalid_treble"
+	case "$loudness" in 0|1) ;; *) fail "400 Bad Request" "invalid_loudness" ;; esac
+	valid_tone "$eq60" || fail "400 Bad Request" "invalid_eq60"
+	valid_tone "$eq250" || fail "400 Bad Request" "invalid_eq250"
+	valid_tone "$eq1k" || fail "400 Bad Request" "invalid_eq1k"
+	valid_tone "$eq4k" || fail "400 Bad Request" "invalid_eq4k"
+	valid_tone "$eq12k" || fail "400 Bad Request" "invalid_eq12k"
+	valid_shaper "$shaper" || fail "400 Bad Request" "invalid_shaper"
+	if ! is_builtin "$preset" && [ "$preset" != "custom" ]; then
+		valid_name "$preset" || fail "400 Bad Request" "invalid_preset"
+	fi
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	emit_status
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	read_form
+	action=$(form_val action)
+	case "$action" in
+		save)
+			read_profile_form
+			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			emit_status
+			;;
+		load)
+			name=$(form_val name)
+			if is_builtin "$name"; then
+				apply_builtin "$name" || fail "400 Bad Request" "invalid_preset"
+			else
+				valid_name "$name" || fail "400 Bad Request" "invalid_preset"
+				load_file "$PRESETDIR/$name.conf" || fail "404 Not Found" "preset_not_found"
+				preset="$name"
+			fi
+			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			emit_status
+			;;
+		save_as)
+			name=$(form_val name)
+			valid_name "$name" || fail "400 Bad Request" "invalid_preset"
+			is_builtin "$name" && fail "400 Bad Request" "invalid_preset"
+			load_conf
+			preset="$name"
+			mkdir -p "$PRESETDIR"
+			write_profile "$PRESETDIR/$name.conf" || fail "500 Internal Server Error" "config_write_failed"
+			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			emit_status
+			;;
+		delete)
+			name=$(form_val name)
+			valid_name "$name" || fail "400 Bad Request" "invalid_preset"
+			is_builtin "$name" && fail "400 Bad Request" "invalid_preset"
+			[ -f "$PRESETDIR/$name.conf" ] || fail "404 Not Found" "preset_not_found"
+			rm -f "$PRESETDIR/$name.conf" || fail "500 Internal Server Error" "config_write_failed"
+			load_conf
+			if [ "$preset" = "$name" ]; then
+				preset=custom
+				write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			fi
+			emit_status
+			;;
+		*)
+			fail "400 Bad Request" "unknown_action"
+			;;
+	esac
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

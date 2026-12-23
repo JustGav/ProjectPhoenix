@@ -1,0 +1,126 @@
+# Buildroot LTS (2025.02.x) defconfig — Sonos ZonePlayer ZP100 ("Rincon") — v3.2 (ZP100-only scope, full I/O, SSH + BusyBox httpd)
+# Target: Renesas SH-4 (SH7751 / SH7751R, sh4el little-endian), 32 MB SDRAM, 32 MB NAND
+# Verified Kconfig symbols against buildroot/buildroot master (arch/Config.in.sh, toolchain/, package/, fs/squashfs/)
+
+# --- Architecture ---
+BR2_sh=y
+BR2_sh4=y
+
+# --- Toolchain (GCC 13/14 + C++20 + musl for minimal 32 MB RAM/NAND footprint) ---
+# Note: musl requires Linux >= 2.6.39+ (modern futex/TLS). Do NOT use with stock linux-2.4.22.
+# Alternative if glibc is needed for binary debugging: replace MUSL with BR2_TOOLCHAIN_BUILDROOT_GLIBC=y.
+BR2_TOOLCHAIN_BUILDROOT_MUSL=y
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_6=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+BR2_GCC_VERSION_14_X=y
+BR2_ENABLE_LTO=y
+BR2_OPTIMIZE_S=y
+BR2_CCACHE=y
+
+# --- System configuration ---
+BR2_TARGET_GENERIC_HOSTNAME="sonos-zp100"
+BR2_TARGET_GENERIC_ISSUE="Sonos ZP100 (Rincon SH-4) — SendSpin"
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+# J1000 UART on ZP100: 38400 8N1. Stock Linux console is ttySC0 (SCI).
+# ttySC1 is the SH7751R SCIF, used by the M16. QEMU r2d still uses ttySC1.
+BR2_TARGET_GENERIC_GETTY_PORT="ttySC0"
+BR2_TARGET_GENERIC_GETTY_BAUDRATE_38400=y
+BR2_SYSTEM_DHCP="eth0"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/rootfs-overlay $(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/rootfs-overlay-hw"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/post-image.sh"
+
+# --- Kernel (Mainline Linux 6.6 LTS arch/sh + custom mach-sonos-zp100 patch set) ---
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.6.87"
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/linux-patches"
+BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/linux.config"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/linux-minimal.fragment $(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/linux-hardware.fragment"
+# Note: linux.config must enable: CONFIG_CPU_SUBTYPE_SH7751R=y, CONFIG_PCI=y, CONFIG_8139TOO=y,
+# CONFIG_CFG80211=y, CONFIG_MAC80211=y, CONFIG_ATH_CARDS=y, CONFIG_ATH5K=y, CONFIG_ATH5K_PCI=y,
+# CONFIG_MTD_RAW_NAND=y, CONFIG_SQUASHFS=y, CONFIG_SQUASHFS_XZ=y (or LZ4 for lower RAM).
+# v3 I/O: CONFIG_8139CP=y (RTL8139C+ behind KS8995MA 4-port switch; 8139too fallback), CONFIG_MII=y.
+#   Leave CONFIG_BRIDGE off (no eth0<->wlan0 L2 bridge: station mode is 3-address; loop risk).
+#   Leave CONFIG_NET_DSA / NET_DSA_MICROCHIP_KSZ_SPI off unless KS8995MA SPI wiring is confirmed (UNVERIFIED).
+#   Front buttons are verified via M16 MCU over SH-4 SCIF (audiodev.o cmd 15) — CONFIG_KEYBOARD_GPIO not needed.
+#   CONFIG_LEDS_GPIO=y only if LEDs are on SH-4 GPIOs (UNVERIFIED).
+#   Sonos /dev/dsp_dev + /dev/audioctl drivers ported from stock/GPL (M16 SCIF cmds 9/10/12/15/28/30/33, CS42416 ioctls 17/18/38, sub 0x800/line-in 0x1000 verified by hw-soc).
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_XZ=y
+
+# --- RootFS (Read-only SquashFS: target <= 5-6 MiB; total kernel+rootfs <= 8 MiB) ---
+# HARD CONSTRAINT (cos-sonos-zp100-boot-1): 32 MB K9F5608U0C NAND is split A/B (Section 0/1
+# with generation counters), so effective per-slot budget is <= 14-15 MiB minus cal/bad-blocks.
+# Rincon OTP bootloader has p (program-NAND) + b (boot) with NO TFTP.
+BR2_TARGET_ROOTFS_SQUASHFS=y
+BR2_TARGET_ROOTFS_SQUASHFS4_XZ=y
+# Note: 64 KiB block size limits XZ decompression scratch RAM on 32 MB SDRAM.
+BR2_TARGET_ROOTFS_SQUASHFS_BS_64K=y
+# BR2_TARGET_ROOTFS_TAR is not set
+
+# --- Networking, Wi-Fi (AR5213A / AR2413 via ath5k), mDNS, SSH ---
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_IW=y
+BR2_PACKAGE_WIRELESS_REGDB=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
+# Keep wpa_supplicant lean for 32 MB RAM: disable EAP, WPS, AP, P2P, DBus, WPA3 (AR5213/AR2413 = WPA2-PSK/CCMP)
+# BR2_PACKAGE_WPA_SUPPLICANT_EAP is not set
+# BR2_PACKAGE_WPA_SUPPLICANT_AP_SUPPORT is not set
+# BR2_PACKAGE_WPA_SUPPLICANT_WPS is not set
+# BR2_PACKAGE_WPA_SUPPLICANT_WPA3 is not set
+# BR2_PACKAGE_WPA_SUPPLICANT_DBUS is not set
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_PASSPHRASE=y
+# Lightweight ~90 KB mDNS-SD responder (avoids Avahi + D-Bus + GLib + Expat on 32 MB RAM)
+BR2_PACKAGE_MDNSD=y
+
+# --- SendSpin Player (BR2_EXTERNAL package: C++20, player-only, PCM+FLAC, Opus OFF) ---
+BR2_PACKAGE_SENDSPIN_CPP=y
+# BR2_PACKAGE_SENDSPIN_CPP_OPUS is not set
+# BR2_PACKAGE_SENDSPIN_CPP_ALSA is not set
+BR2_PACKAGE_SENDSPIN_CPP_SONOS_MMAP_BACKEND=y
+
+# --- v3: ZP100 I/O & feature integration (cos-sonos-zp100-io-1) ---
+# Ethernet-preferred uplink with Wi-Fi station fallback; single default route; no L2 bridge.
+BR2_PACKAGE_IFPLUGD=y
+# zp100d: front-panel Vol+/Vol-/Mute, LEDs, amp mute/standby sequencing, sub-out/crossover,
+# line-out fixed/variable, line-in detect/passthrough, and SendSpin volume/mute sync via local socket.
+# Draft BR2_EXTERNAL package (generic-package, static musl C, target RSS < 1 MB - estimate).
+BR2_PACKAGE_ZP100D=y
+# Keep SendSpin source role OFF (line-in streaming not in v1).
+
+# --- v3.2: Management plane — Dropbear SSH (above) + BusyBox httpd Web UI (cos-sonos-web-ssh-1) ---
+# BusyBox httpd adds ~15-25 KB flash and ~0.2-0.5 MB RSS idle (zero extra libraries).
+# busybox.fragment enables: CONFIG_HTTPD=y, CONFIG_FEATURE_HTTPD_CGI=y,
+# CONFIG_FEATURE_HTTPD_BASIC_AUTH=y, CONFIG_FEATURE_HTTPD_ENCODE_URL_STR=y.
+# Static UI in /www/index.html + /www/cgi-bin/{status,audio,wifi} talking to zp100d & wpa_cli.
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_SONOS_SENDSPIN_PATH)/board/sonos/zp100/busybox.fragment"
+
+# --- v3.3: A/B inactive-slot OTA updater + slot swap (cos-sonos-ota-ab-1) ---
+# zp100-ota: static musl C, MTD ioctls (MEMERASE/MEMGETBADBLOCK/MEMREAD+MEMWRITE with MTD_OPS_RAW).
+# Writes only the inactive Rincon section; ROOT (+ its partition-last page) first, then KERNEL holding
+# back KERNEL's partition-last page as the single commit point; G_next = max(valid gens)+1, refuses at
+# 0xFFFF (no wraparound); never marks blocks bad (PTF_REL shifts chip-wide). See
+# snippets/20261219-fw-eng-zp100-ota-ab-design.md and flash-eng spec section 9.
+BR2_PACKAGE_ZP100_OTA=y
+BR2_PACKAGE_MBEDTLS=y
+BR2_PACKAGE_ZP100_CAST=y
+BR2_PACKAGE_ZP100_AIRPLAY=y
+BR2_PACKAGE_ZP100_SONOS=y
+BR2_PACKAGE_ZP100_DSP=y
+# Web: /www/cgi-bin/ota (snippets/20261219-fw-eng-zp100-ota-cgi.sh) served by BusyBox httpd (above).
+# Layout: /etc/zp100-layout.conf (flash-eng profiles stock_printed | spare_expanded | dump_<id>) and
+# /etc/zp100-ota.conf (golden_backup_sha256 gate) installed by the rootfs overlay.
+# Optional bench diagnostics (nanddump / flash_erase); not needed by zp100-ota itself:
+# BR2_PACKAGE_MTD=y
+# BR2_PACKAGE_MTD_NANDDUMP=y
+# BR2_PACKAGE_MTD_FLASH_ERASE=y
+# Kernel requirement: CONFIG_MTD_CHAR=y (/dev/mtdN char devices + MTD ioctls; add to linux.config).
+# Emulator only: CONFIG_MTD_NAND_NANDSIM=m (linux-emu fragment).
+# App updates from the ProjectPhoenix repo: HTTPS needs the CA bundle (pp-fetch)
+BR2_PACKAGE_CA_CERTIFICATES=y

@@ -1,0 +1,122 @@
+zp100: runtime switches for the exec and fault cache purges
+
+zp100_purge_mm() (0013/0014) faults in and purges every page of every
+VMA on each exec: ~400 pages for busybox + musl, ~0.2 s of system time
+per exec, so a CGI with 15 processes takes 12-19 s. Patch 0014 also made
+flush_cache_one() always run from P2, which may be the real fix for the
+stale-line SIGILL these walks worked around.
+
+Add zp100_exec_purge (2 = current, 1 = present pages only, 0 = off) and
+zp100_fault_purge (1 = current, 0 = off) under
+/sys/module/kernel/parameters so the cheaper modes can be tested on the
+bench without reflashing. Both default to 0: on the bench a NAND boot
+ran ~4,000 checked execs and 400 freshly written binaries cleanly with
+both off, and exec went from 0.40 s to 0.02 s. The purges were only
+needed for JTAG RAM-loaded boots; set 2/1 in the source for those.
+
+--- a/arch/sh/mm/cache-sh4.c	2026-12-22 22:11:17.002990015 +0000
++++ b/arch/sh/mm/cache-sh4.c	2026-12-22 22:11:17.003052982 +0000
+@@ -12,6 +12,7 @@
+  */
+ #include <linux/init.h>
+ #include <linux/mm.h>
++#include <linux/moduleparam.h>
+ #include <linux/io.h>
+ #include <linux/mutex.h>
+ #include <linux/fs.h>
+@@ -419,11 +420,35 @@
+ 	sh4__flush_region_init();
+ }
+ 
++/*
++ * Runtime switches for the bring-up cache workarounds, so cheaper modes can
++ * be tried on the bench without reflashing:
++ *   /sys/module/kernel/parameters/zp100_exec_purge
++ *     2 = fault in and purge every page of the new image (JTAG bring-up)
++ *     1 = purge only the pages already present
++ *     0 = skip the walk (exec still runs flush_cache_all()); default
++ *   /sys/module/kernel/parameters/zp100_fault_purge
++ *     1 = purge the user colour (and the I-cache for exec pages) when a
++ *         page is installed; 0 = upstream behaviour (default)
++ *
++ * The purges were for kernels loaded into RAM over JTAG, where the debug
++ * port writes SDRAM behind the caches. A NAND boot does not need them
++ * (bench 2026-12-22: ~4,000 checked execs and 400 fresh binaries clean at
++ * 0/0, exec 20x faster). Set 2/1 here for a JTAG RAM-loaded boot.
++ */
++int zp100_exec_purge;
++core_param(zp100_exec_purge, zp100_exec_purge, int, 0644);
++int zp100_fault_purge;
++core_param(zp100_fault_purge, zp100_fault_purge, int, 0644);
++
+ void zp100_purge_user_pfn(unsigned long address, unsigned long pfn, int exec)
+ {
+ 	unsigned long phys = pfn << PAGE_SHIFT;
+ 	unsigned long p1 = (unsigned long)phys_to_virt(phys);
+ 
++	if (!zp100_fault_purge)
++		return;
++
+ 	flush_cache_one(CACHE_OC_ADDRESS_ARRAY | (p1 & shm_align_mask), phys);
+ 	flush_cache_one(CACHE_OC_ADDRESS_ARRAY | (address & shm_align_mask),
+ 			phys);
+@@ -436,25 +456,53 @@
+ 	struct vm_area_struct *vma;
+ 	VMA_ITERATOR(vmi, mm, 0);
+ 
++	if (zp100_exec_purge <= 0)
++		return;
++
+ 	for_each_vma(vmi, vma) {
+ 		unsigned long addr;
+ 
+ 		for (addr = vma->vm_start; addr < vma->vm_end; addr += PAGE_SIZE) {
+ 			struct page *page = NULL;
+-			long ret = get_user_pages_remote(mm, addr, 1, FOLL_FORCE,
+-							 &page, NULL);
+ 			unsigned long pfn, phys, p1;
+ 
+-			if (ret != 1)
+-				continue;
+-			pfn = page_to_pfn(page);
++			if (zp100_exec_purge >= 2) {
++				if (get_user_pages_remote(mm, addr, 1, FOLL_FORCE,
++							  &page, NULL) != 1)
++					continue;
++				pfn = page_to_pfn(page);
++			} else {
++				/* Present pages only: no fault-in. */
++				pgd_t *pgd = pgd_offset(mm, addr);
++				p4d_t *p4d;
++				pud_t *pud;
++				pmd_t *pmd;
++				pte_t *ptep;
++
++				if (pgd_none(*pgd) || pgd_bad(*pgd))
++					continue;
++				p4d = p4d_offset(pgd, addr);
++				if (p4d_none(*p4d) || p4d_bad(*p4d))
++					continue;
++				pud = pud_offset(p4d, addr);
++				if (pud_none(*pud) || pud_bad(*pud))
++					continue;
++				pmd = pmd_offset(pud, addr);
++				if (pmd_none(*pmd) || pmd_bad(*pmd))
++					continue;
++				ptep = pte_offset_kernel(pmd, addr);
++				if (!pte_present(*ptep))
++					continue;
++				pfn = pte_pfn(*ptep);
++			}
+ 			phys = pfn << PAGE_SHIFT;
+ 			p1 = (unsigned long)phys_to_virt(phys);
+ 			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
+ 					(p1 & shm_align_mask), phys);
+ 			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
+ 					(addr & shm_align_mask), phys);
+-			put_page(page);
++			if (page)
++				put_page(page);
+ 		}
+ 	}
+ 	flush_icache_all();

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stage 2 console log. Runs once from inittab. Output is ttySC0 at 38400.
+echo "stage2: install stage3"
+/usr/sbin/zp100-install --jobs --no-reboot --max-jobs 1
+echo "stage2: zp100-install exit $?"

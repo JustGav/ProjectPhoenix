@@ -1,0 +1,53 @@
+Keep the exec-time cache flush without the bring-up prints.
+
+After zp100_purge_mm(), also run flush_cache_all() before the new ELF
+starts. This is what the argc flush debug build booted with on hardware
+on 2026-12-22. The argc reads and the purge page count were bring-up
+debug and printed around every exec on the console; they are removed.
+
+--- a/arch/sh/mm/cache-sh4.c
++++ b/arch/sh/mm/cache-sh4.c
+@@ -435,7 +435,6 @@
+ {
+ 	struct vm_area_struct *vma;
+ 	VMA_ITERATOR(vmi, mm, 0);
+-	unsigned long pages = 0;
+ 
+ 	for_each_vma(vmi, vma) {
+ 		unsigned long addr;
+@@ -456,9 +455,7 @@
+ 			flush_cache_one(CACHE_OC_ADDRESS_ARRAY |
+ 					(addr & shm_align_mask), phys);
+ 			put_page(page);
+-			pages++;
+ 		}
+ 	}
+ 	flush_icache_all();
+-	pr_info("zp100 purged user pages %lu\n", pages);
+ }
+--- a/fs/binfmt_elf.c
++++ b/fs/binfmt_elf.c
+@@ -49,6 +49,7 @@
+ #include <linux/rseq.h>
+ #include <asm/param.h>
+ #include <asm/page.h>
++#include <asm/cacheflush.h>
+ 
+ #ifndef ELF_COMPAT
+ #define ELF_COMPAT 0
+@@ -370,14 +371,7 @@
+ 		return -EFAULT;
+ #ifdef CONFIG_CPU_SUBTYPE_SH7751R
+ 	zp100_purge_mm(mm);
+-	{
+-		unsigned long got = 0;
+-
+-		if (get_user(got, (unsigned long __user *)bprm->p))
+-			pr_info("zp100 argc after purge fault\n");
+-		else
+-			pr_info("zp100 argc after purge %lu\n", got);
+-	}
++	flush_cache_all();
+ #endif
+ 	return 0;
+ }

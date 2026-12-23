@@ -1,0 +1,9 @@
+# JTAG RAM-boot fragment for the ZP100.
+# Rincon Q jumps to a RAM image and does not load a separate initrd, so the
+# root filesystem is linked into the kernel. Factory NAND is not required.
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_RD_XZ=y
+CONFIG_CMDLINE_OVERWRITE=y
+# CONFIG_CMDLINE_EXTEND is not set
+CONFIG_CMDLINE="console=ttySC0,38400 mem=32M rdinit=/sbin/init zp100.m16=/dev/ttySC1"

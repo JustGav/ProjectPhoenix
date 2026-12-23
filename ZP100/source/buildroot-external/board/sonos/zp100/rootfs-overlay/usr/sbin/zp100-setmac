@@ -1,0 +1,15 @@
+#!/bin/sh
+# Set eth0 MAC from the ZP100 MDP serial exported by nand_rincon.
+# Stock firmware does the same through /usr/sbin/setmac.
+
+SERIAL=/sys/firmware/zp100/serial
+IFACE="${1:-eth0}"
+
+[ -r "$SERIAL" ] || exit 0
+MAC=$(cat "$SERIAL")
+case "$MAC" in
+	??:??:??:??:??:??) ;;
+	*) exit 0 ;;
+esac
+
+ifconfig "$IFACE" hw ether "$MAC"

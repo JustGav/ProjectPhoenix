@@ -1,0 +1,4 @@
+# Sourced by /etc/init.d/S50mdnsd. The root filesystem is read-only squashfs on
+# hardware, so receivers write their .service files to tmpfs. S40jffs seeds
+# /run/mdns.d from the static services in /etc/mdns.d at boot.
+MDNSD_ARGS="/run/mdns.d"

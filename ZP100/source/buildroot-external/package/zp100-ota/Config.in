@@ -1,0 +1,8 @@
+config BR2_PACKAGE_ZP100_OTA
+	bool "zp100-ota (Sonos ZP100 A/B inactive-slot NAND OTA updater)"
+	help
+	  Minimal C A/B NAND firmware updater and slot-swap tool for Sonos ZP100
+	  ("Rincon", SH-4). Implements verified GPL nand_rincon.c rules:
+	  MTD_OPS_RAW OOB tags (0x1974/0x7419), 16-bit LE generation counter
+	  (no wraparound, refuse at 0xFFFF), PTF_REL bad-block skipping without
+	  marking bad blocks, and atomic commit via KERNEL partition-last page.

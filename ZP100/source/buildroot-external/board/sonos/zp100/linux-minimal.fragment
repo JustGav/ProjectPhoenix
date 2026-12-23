@@ -1,0 +1,172 @@
+# Stripped Linux 6.6 LTS kernel config fragment — Sonos ZonePlayer ZP100 ("Rincon", SH7751R)
+# D8 goal: minimize compressed zImage and uncompressed pinned RAM on 32 MB SDRAM.
+# Keeps Wi-Fi (cfg80211/mac80211/ath5k) as loadable modules (=m) inside SquashFS rootfs.
+
+# --- Compression, size & memory optimizations ---
+CONFIG_EXPERT=y
+CONFIG_EMBEDDED=y
+CONFIG_CC_OPTIMIZE_FOR_SIZE=y
+CONFIG_SLUB_TINY=y
+# CONFIG_KERNEL_GZIP is not set
+# CONFIG_KERNEL_BZIP2 is not set
+# CONFIG_KERNEL_LZMA is not set
+# CONFIG_KERNEL_LZO is not set
+CONFIG_KERNEL_XZ=y
+CONFIG_LOG_BUF_SHIFT=12
+CONFIG_CRC32_BIT=y
+# CONFIG_CRC32_SLICEBY8 is not set
+# CONFIG_SMP is not set
+# CONFIG_SWAP is not set
+# CONFIG_KALLSYMS is not set
+# CONFIG_DEBUG_FS is not set
+# CONFIG_DEBUG_KERNEL is not set
+# CONFIG_DEBUG_MISC is not set
+# CONFIG_FTRACE is not set
+# CONFIG_PROFILING is not set
+# CONFIG_PERF_EVENTS is not set
+# CONFIG_SECCOMP is not set
+# CONFIG_BPF is not set
+# CONFIG_BPF_SYSCALL is not set
+# CONFIG_IO_URING is not set
+# CONFIG_AIO is not set
+# CONFIG_ADVISE_SYSCALLS is not set
+# CONFIG_MEMBARRIER is not set
+# CONFIG_RSEQ is not set
+# CONFIG_CACHESTAT_SYSCALL is not set
+# CONFIG_CROSS_MEMORY_ATTACH is not set
+# CONFIG_FHANDLE is not set
+# CONFIG_POSIX_TIMERS is not set
+# CONFIG_SYSVIPC is not set
+# CONFIG_POSIX_MQUEUE is not set
+# CONFIG_COREDUMP is not set
+# CONFIG_ELF_CORE is not set
+# CONFIG_KEXEC is not set
+# CONFIG_MAGIC_SYSRQ is not set
+# CONFIG_PRINTK_TIME is not set
+# CONFIG_SYMBOLIC_ERRNAME is not set
+# CONFIG_BUG is not set
+# CONFIG_STACKPROTECTOR is not set
+# CONFIG_INIT_STACK_ALL_ZERO is not set
+# CONFIG_ALLOW_DEV_COREDUMP is not set
+# CONFIG_SYSFS_SYSCALL is not set
+# CONFIG_SGETMASK_SYSCALL is not set
+# CONFIG_UID16 is not set
+# CONFIG_LEGACY_PTYS is not set
+# CONFIG_BLK_DEV_INITRD is not set
+# CONFIG_EFI_PARTITION is not set
+# CONFIG_BLK_DEV_BSG is not set
+# CONFIG_MQ_IOSCHED_DEADLINE is not set
+# CONFIG_MQ_IOSCHED_KYBER is not set
+# CONFIG_PROC_PAGE_MONITOR is not set
+# CONFIG_VM_EVENT_COUNTERS is not set
+# CONFIG_DNOTIFY is not set
+# CONFIG_INOTIFY_USER is not set
+# CONFIG_MEMFD_CREATE is not set
+CONFIG_MULTIUSER=y
+CONFIG_FUTEX=y
+CONFIG_EPOLL=y
+CONFIG_EVENTFD=y
+CONFIG_TIMERFD=y
+CONFIG_SIGNALFD=y
+
+# --- Target SoC, PCI, serial console ---
+CONFIG_CPU_SUBTYPE_SH7751R=y
+CONFIG_PCI=y
+# CONFIG_PCI_QUIRKS is not set
+# CONFIG_PCIEASPM is not set
+# CONFIG_VGA_ARB is not set
+CONFIG_SERIAL_SH_SCI=y
+CONFIG_SERIAL_SH_SCI_CONSOLE=y
+
+# --- Wired Ethernet (RTL8139C+ behind KS8995MA 4-port switch) ---
+CONFIG_NET=y
+CONFIG_INET=y
+CONFIG_PACKET=y
+CONFIG_UNIX=y
+CONFIG_ETHERNET=y
+CONFIG_NET_VENDOR_REALTEK=y
+CONFIG_8139CP=y
+CONFIG_MII=y
+# CONFIG_IPV6 is not set
+# CONFIG_INET_DIAG is not set
+# CONFIG_ETHTOOL_NETLINK is not set
+# CONFIG_NETFILTER is not set
+# CONFIG_BRIDGE is not set
+# CONFIG_VLAN_8021Q is not set
+# CONFIG_NET_DSA is not set
+# CONFIG_PTP_1588_CLOCK is not set
+# CONFIG_PPS is not set
+
+# --- Mini-PCI Wi-Fi (AR5213A/AR2413 ath5k) as loadable modules ---
+# Keep cfg80211/mac80211/ath5k + Wi-Fi crypto out of zImage (loaded from SquashFS rootfs).
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_WIRELESS=y
+CONFIG_CFG80211=m
+CONFIG_CFG80211_CERTIFICATION_ONUS=y
+# CONFIG_CFG80211_REQUIRE_SIGNED_REGDB is not set
+# CONFIG_CFG80211_CRDA_SUPPORT is not set
+CONFIG_MAC80211=m
+# CONFIG_MAC80211_MESH is not set
+# CONFIG_MAC80211_DEBUGFS is not set
+# CONFIG_CFG80211_DEBUGFS is not set
+CONFIG_WLAN=y
+CONFIG_WLAN_VENDOR_ATH=y
+CONFIG_ATH_CARDS=y
+CONFIG_ATH5K=m
+CONFIG_ATH5K_PCI=y
+# CONFIG_ATH5K_DEBUG is not set
+CONFIG_CRYPTO_AES=m
+CONFIG_CRYPTO_CCM=m
+CONFIG_CRYPTO_GCM=m
+CONFIG_CRYPTO_CMAC=m
+CONFIG_CRYPTO_ARC4=m
+
+# --- Flash (32 MB Samsung K9F5608U0C NAND) & minimal filesystems ---
+CONFIG_MTD=y
+CONFIG_MTD_BLOCK=y
+CONFIG_MTD_RAW_NAND=y
+CONFIG_MTD_CHAR=y
+CONFIG_JFFS2_FS=y
+CONFIG_JFFS2_FS_WRITEBUFFER=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_XZ=y
+# CONFIG_SQUASHFS_ZLIB is not set
+CONFIG_TMPFS=y
+CONFIG_PROC_FS=y
+CONFIG_SYSFS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+# CONFIG_EXT4_FS is not set
+# CONFIG_VFAT_FS is not set
+# CONFIG_MSDOS_FS is not set
+# CONFIG_ISO9660_FS is not set
+# CONFIG_NFS_FS is not set
+# CONFIG_CIFS is not set
+# CONFIG_FUSE_FS is not set
+
+# --- Strip unused hardware subsystems ---
+# CONFIG_SOUND is not set
+# CONFIG_USB_SUPPORT is not set
+# CONFIG_DRM is not set
+# CONFIG_FB is not set
+# CONFIG_VGA_CONSOLE is not set
+# CONFIG_VT is not set
+# CONFIG_INPUT is not set
+# CONFIG_SERIO is not set
+# CONFIG_HID is not set
+# CONFIG_HID_SUPPORT is not set
+# CONFIG_BT is not set
+# CONFIG_NFC is not set
+# CONFIG_CAN is not set
+# CONFIG_SCSI is not set
+# CONFIG_ATA is not set
+# CONFIG_BLK_DEV_SD is not set
+# CONFIG_MEDIA_SUPPORT is not set
+# CONFIG_HWMON is not set
+# CONFIG_RTC_CLASS is not set
+# CONFIG_NVMEM is not set
+
+# --- Bootloader/QEMU command-line handoff (CRITICAL for mem=32M on sh4-r2d) ---
+# CONFIG_CMDLINE_OVERWRITE is not set
+# CONFIG_CMDLINE_BOOL is not set

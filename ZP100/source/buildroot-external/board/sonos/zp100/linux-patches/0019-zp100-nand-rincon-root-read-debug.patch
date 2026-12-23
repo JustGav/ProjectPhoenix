@@ -1,0 +1,28 @@
+Print the bytes the rootfs reader returns at the squashfs superblock and
+at the root inode metadata block. The programmed ROOT image matches the
+host file, so this shows whether the mount failure is a bad read or a
+later xz failure.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c	2026-12-22 16:36:51.526343788 +0000
++++ b/drivers/mtd/nand/raw/nand_rincon.c	2026-12-22 16:36:51.537809701 +0000
+@@ -638,6 +638,20 @@
+ 		pr_info("nand_rincon: rootfs mtd%d blocks %d size %u\n",
+ 			rn->root_mtd.index, rn->root_nblocks,
+ 			(u32)rn->root_mtd.size);
++		{
++			u8 sample[16];
++			size_t got = 0;
++			int rr;
++
++			rr = rincon_root_read(&rn->root_mtd, 0, sizeof(sample),
++					      &got, sample);
++			pr_info("nand_rincon: root sample 0 ret %d got %u %16ph\n",
++				rr, (u32)got, sample);
++			rr = rincon_root_read(&rn->root_mtd, 0x3e22a7,
++					      sizeof(sample), &got, sample);
++			pr_info("nand_rincon: root sample meta ret %d got %u %16ph\n",
++				rr, (u32)got, sample);
++		}
+ 		return 0;
+ 	}
+ 	return -ENODEV;

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project Phoenix — Login</title>
+<link rel="icon" href="/img/projectphoenix.img" type="image/png" sizes="32x32">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<style>
+:root{--bg:#0a0a0a;--card:#141414;--fg:#f5f5f5;--muted:#c4b56a;--acc:#f5c518;--err:#ef4444;--border:#3a3208;--input:#0a0a0a;--input-border:#f5c518;--btn:#f5c518;--btn-fg:#111;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+.login{width:min(420px,100%);display:flex;flex-direction:column;align-items:center;gap:16px}
+.login img{display:block;width:min(280px,72vw);height:auto;border-radius:12px;border:1px solid var(--border);box-shadow:0 12px 40px rgba(0,0,0,.45)}
+.card{width:100%;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px}
+h1{font-size:1.15rem;margin:0 0 12px;text-align:center}
+label{display:block;margin:8px 0 4px;color:var(--muted);font-size:12px}
+input[type=text],input[type=password]{background:var(--input);color:var(--fg);border:1px solid var(--input-border);border-radius:6px;padding:8px;width:100%}
+button{margin-top:14px;width:100%;background:var(--btn);color:var(--btn-fg);border:0;border-radius:6px;padding:8px 12px;cursor:pointer;font-weight:600}
+.note{margin:12px 0 0;color:var(--muted);font-size:12px;text-align:center}
+.err{margin:10px 0 0;color:var(--err);font-size:13px;text-align:center;min-height:1.2em}
+</style>
+<script>
+try {
+  if (sessionStorage.getItem("zp100-login") === "ok") location.replace("/app.html");
+} catch (e) {}
+</script>
+</head>
+<body>
+<main class="login">
+  <img src="/img/projectphoenix-cover.jpg" alt="Project Phoenix" width="1152" height="1728">
+  <form class="card" id="loginForm" autocomplete="on">
+    <h1>Project Phoenix Login</h1>
+    <input type="hidden" name="username" value="admin" autocomplete="username">
+    <label for="pass">Password</label>
+    <input id="pass" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Log in</button>
+    <p class="err" id="loginErr" role="alert"></p>
+    <p class="note">Default password is phoenix.</p>
+  </form>
+</main>
+<script>
+document.getElementById("loginForm").onsubmit = async function (e) {
+  e.preventDefault();
+  var pass = document.getElementById("pass").value;
+  var err = document.getElementById("loginErr");
+  err.textContent = "";
+  try {
+    var r = await fetch("/cgi-bin/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/x-www-form-urlencoded"},
+      body: new URLSearchParams({username: "admin", password: pass})
+    });
+    var d = await r.json();
+    if (d.ok) {
+      try { sessionStorage.setItem("zp100-login", "ok"); } catch (ex) {}
+      location.replace("/app.html");
+      return;
+    }
+  } catch (ex) {}
+  err.textContent = "Invalid password.";
+};
+</script>
+</body>
+</html>

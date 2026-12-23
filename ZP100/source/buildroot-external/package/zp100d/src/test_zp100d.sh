@@ -1,0 +1,89 @@
+#!/bin/sh
+# Live integration test: zp100d <-> emu/mock-m16.py over ZPXL v1 UNIX socket
+set -eu
+
+ZP100D_BIN="${1:-./zp100d}"
+MOCK_M16="${2:-../../../../../emu/mock-m16.py}"
+WORKDIR="${3:-/tmp/zp100-p2-test/zp100d-run}"
+
+rm -rf "$WORKDIR"
+mkdir -p "$WORKDIR"
+
+M16_SOCK="$WORKDIR/m16.sock"
+M16_CTL="$WORKDIR/m16-ctl.sock"
+ZP_SOCK="$WORKDIR/zp100d.sock"
+
+"$ZP100D_BIN" --sock "$ZP_SOCK" --m16-unix-listen "$M16_SOCK" &
+ZP_PID=$!
+
+cleanup() {
+	kill "$M16_PID" "$ZP_PID" 2>/dev/null || true
+	wait "$M16_PID" "$ZP_PID" 2>/dev/null || true
+}
+M16_PID=""
+trap cleanup EXIT
+
+sleep 0.2
+python3 "$MOCK_M16" --qemu-sock "$M16_SOCK" --ctl-sock "$M16_CTL" --audio-out "$WORKDIR/out.wav" >/dev/null 2>&1 &
+M16_PID=$!
+sleep 0.4
+
+m16_ctl() {
+	python3 - "$M16_CTL" "$1" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.sendall((sys.argv[2] + "\n").encode())
+print(s.recv(4096).decode().strip())
+s.close()
+PY
+}
+
+echo "[1/5] Initial status (m16_connected=true, vol=35)"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl status)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] and d["m16_connected"] and d["volume"]==35' "$ST"
+
+echo "[2/5] Inject Vol+ button press on mock-m16 -> expect vol=40"
+m16_ctl "vol+" >/dev/null
+sleep 0.3
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl status)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["volume"]==40' "$ST"
+
+echo "[3/5] Inject Mute button press on mock-m16 -> expect mute=true"
+m16_ctl "mute" >/dev/null
+sleep 0.3
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl status)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["mute"] is True and d["amp_mute"] is True' "$ST"
+
+echo "[4/5] Plug sub & line-in on mock-m16 -> expect sub_connected=true, linein_connected=true"
+m16_ctl "plug sub" >/dev/null
+m16_ctl "plug linein" >/dev/null
+sleep 0.2
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl status)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["sub_connected"] is True and d["linein_connected"] is True' "$ST"
+
+echo "[5/6] Unmute via ctl, then inject thermal fault -> expect auto_muted=true & amp_mute=true"
+"$ZP100D_BIN" --sock "$ZP_SOCK" --ctl set_mute 0 >/dev/null
+sleep 0.1
+m16_ctl "fault thermal" >/dev/null
+sleep 0.2
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl status)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["thermal"]==1 and d["auto_muted"] is True and d["amp_mute"] is True' "$ST"
+
+echo "[6/6] Select input sendspin/linein -> expect input and linein_passthrough to follow"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl status)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["input"]=="sendspin" and d["linein_passthrough"] is False' "$ST"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl set_input linein)
+echo "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] and d["input"]=="linein" and d["linein_passthrough"] is True' "$ST"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl set_input sendspin)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] and d["input"]=="sendspin" and d["linein_passthrough"] is False' "$ST"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl set_input optical || true)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] is False' "$ST"
+
+echo "ALL_ZP100D_LIVE_TESTS_PASSED"

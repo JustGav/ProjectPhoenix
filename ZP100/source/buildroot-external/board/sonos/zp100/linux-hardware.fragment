@@ -1,0 +1,17 @@
+# Hardware-only Linux 6.6 fragment for the ZP100 UART/NAND image.
+# QEMU keeps the r2d stand-in console on ttySC1 and passes mem=32M on the
+# command line. Rincon does not pass a Linux 6.6 command line.
+#
+# Stock ZP100 2.4 kernel CONFIG_CMDLINE is console=ttySC0,38400. On SH7751R
+# that is the SCI at 0xffe00000. ttySC1 is the SCIF at 0xffe80000, which the
+# plan assigns to the M16 MCU.
+CONFIG_MEMORY_SIZE=0x02000000
+CONFIG_CMDLINE_OVERWRITE=y
+# CONFIG_CMDLINE_EXTEND is not set
+CONFIG_CMDLINE="console=ttySC0,38400 mem=32M rootfstype=squashfs zp100.m16=/dev/ttySC1"
+CONFIG_MTD_NAND_RINCON=y
+CONFIG_ZP100_HARDWARE=y
+# Stock clocks (patch 0026 writes FRQCR = 0x0e11): peripheral clock 80 MHz.
+CONFIG_SH_PCLK_FREQ=80000000
+# Keep routine printk off the serial console (each console byte is polled).
+CONFIG_CONSOLE_LOGLEVEL_DEFAULT=4

@@ -1,0 +1,467 @@
+#!/bin/sh
+# /www/cgi-bin/api - Keyed HTTP API for ZP100 controls
+# Auth: X-API-Key or Authorization: Bearer <key>
+# Routes use PATH_INFO, e.g. /cgi-bin/api/volume
+KEYFILE="${API_KEY_FILE:-/jffs/pp-settings/api.key}"
+ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"
+[ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && ZP100D="${PP_APPS_DIR:-/apps}/bin/zp100d"
+ZP_SOCK="${ZP100D_SOCK:-/var/run/zp100d.sock}"
+SSCONF="${SENDSPIN_CONF:-/jffs/pp-settings/sendspin.conf}"
+SSINIT="${SENDSPIN_INIT:-/etc/init.d/S70sendspin}"
+DSPCGI="${DSP_CGI:-/www/cgi-bin/dsp}"
+DSPCONF="${DSP_CONF:-/jffs/pp-settings/dsp.conf}"
+DSPPRESETS="${DSP_PRESET_DIR:-/jffs/pp-settings/dsp-presets}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+json_esc() { printf '%s' "$1" | tr -d '\r\n"\\'; }
+
+read_body() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 1024 ] && n=1024
+	BODY=""
+	[ "$n" -gt 0 ] && BODY=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+body_val() {
+	# Accept form value=... or JSON {"value":...}
+	case "$BODY" in
+	\{*)
+		printf '%s' "$BODY" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p; s/.*"value"[[:space:]]*:[[:space:]]*\([^,}]*\).*/\1/p' | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+		;;
+	*)
+		raw=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^value=//p' | head -n 1)
+		urldecode "$raw"
+		;;
+	esac
+}
+
+stored_key() {
+	[ -r "$KEYFILE" ] || return 1
+	tr -d '\r\n' < "$KEYFILE"
+}
+
+request_key() {
+	if [ -n "${HTTP_X_API_KEY:-}" ]; then
+		printf '%s' "$HTTP_X_API_KEY"
+		return
+	fi
+	case "${HTTP_AUTHORIZATION:-}" in
+		[Bb]earer\ *) printf '%s' "${HTTP_AUTHORIZATION#* }" ;;
+	esac
+}
+
+require_key() {
+	want=$(stored_key || true)
+	[ -n "$want" ] || fail "503 Service Unavailable" "api_key_not_set"
+	got=$(request_key)
+	[ -n "$got" ] || fail "401 Unauthorized" "missing_api_key"
+	[ "$got" = "$want" ] || fail "401 Unauthorized" "invalid_api_key"
+}
+
+audio_status() {
+	"$ZP100D" --sock "$ZP_SOCK" --ctl status 2>/dev/null
+}
+
+audio_field() {
+	audio_status | sed -n 's/.*"'"$1"'":\([^,}]*\).*/\1/p' | head -n 1 | tr -d '"'
+}
+
+set_audio() {
+	out=$("$ZP100D" --sock "$ZP_SOCK" --ctl "$1" "$2" 2>/dev/null)
+	[ -n "$out" ] || fail "503 Service Unavailable" "zp100d_unreachable"
+	hdr "200 OK"
+	printf '%s\n' "$out"
+}
+
+ss_name="Sonos ZP100"
+ss_port=8927
+ss_url=""
+ss_unpaired=0
+ss_enabled=1
+
+load_ss() {
+	[ -r "$SSCONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			name=*) ss_name=${line#name=} ;;
+			port=*) ss_port=${line#port=} ;;
+			url=*) ss_url=${line#url=} ;;
+			unpaired=*) ss_unpaired=${line#unpaired=} ;;
+			enabled=*) ss_enabled=${line#enabled=} ;;
+		esac
+	done < "$SSCONF"
+	[ "$ss_enabled" = "1" ] || ss_enabled=0
+}
+
+save_ss() {
+	mkdir -p "$(dirname "$SSCONF")"
+	tmp="${SSCONF}.tmp"
+	{
+		echo "# Sonos ZP100 SendSpin player settings. Written by /cgi-bin/api."
+		echo "name=$ss_name"
+		echo "port=$ss_port"
+		echo "url=$ss_url"
+		echo "unpaired=$ss_unpaired"
+		echo "enabled=$ss_enabled"
+	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
+	mv "$tmp" "$SSCONF" || fail "500 Internal Server Error" "config_write_failed"
+	if [ -x "$SSINIT" ]; then
+		if [ "$ss_enabled" = "1" ]; then
+			"$SSINIT" restart >/dev/null 2>&1 || fail "500 Internal Server Error" "player_restart_failed"
+		else
+			"$SSINIT" stop >/dev/null 2>&1 || fail "500 Internal Server Error" "player_stop_failed"
+		fi
+	fi
+}
+
+emit_ss() {
+	load_ss
+	unpaired_json=false
+	[ "$ss_unpaired" = "1" ] && unpaired_json=true
+	enabled_json=false
+	[ "$ss_enabled" = "1" ] && enabled_json=true
+	hdr "200 OK"
+	printf '{"ok":true,"name":"%s","port":%s,"url":"%s","unpaired":%s,"enabled":%s}\n' \
+		"$(json_esc "$ss_name")" "$(json_esc "$ss_port")" "$(json_esc "$ss_url")" \
+		"$unpaired_json" "$enabled_json"
+}
+
+valid_bool() {
+	case "$1" in 0|1|true|false|on|off) return 0 ;; *) return 1 ;; esac
+}
+
+norm_bool() {
+	case "$1" in 1|true|on) echo 1 ;; *) echo 0 ;; esac
+}
+
+dsp_call() {
+	method="$1"
+	body="${2:-}"
+	len=0
+	[ -n "$body" ] && len=$(printf '%s' "$body" | wc -c | tr -d ' ')
+	host="${HTTP_HOST:-localhost}"
+	if [ -n "$body" ]; then
+		printf '%s' "$body" | REQUEST_METHOD="$method" CONTENT_LENGTH="$len" \
+			HTTP_HOST="$host" HTTP_ORIGIN="http://$host" \
+			DSP_CONF="$DSPCONF" DSP_PRESET_DIR="$DSPPRESETS" \
+			"$DSPCGI"
+	else
+		REQUEST_METHOD="$method" CONTENT_LENGTH=0 \
+			HTTP_HOST="$host" HTTP_ORIGIN="http://$host" \
+			DSP_CONF="$DSPCONF" DSP_PRESET_DIR="$DSPPRESETS" \
+			"$DSPCGI"
+	fi
+}
+
+dsp_payload() {
+	printf '%s\n' "$1" | awk 'BEGIN{p=0} { sub(/\r$/,""); if (!p && $0=="") {p=1; next} if (p) print }'
+}
+
+dsp_error() {
+	printf '%s' "$1" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+dsp_field() {
+	printf '%s' "$1" | sed -n 's/.*"'"$2"'":\([^,}]*\).*/\1/p' | head -n 1 | tr -d '"'
+}
+
+emit_dsp() {
+	raw=$(dsp_call "$1" "${2:-}")
+	payload=$(dsp_payload "$raw")
+	[ -n "$payload" ] || fail "503 Service Unavailable" "dsp_unavailable"
+	if printf '%s' "$payload" | grep -q '"ok":false'; then
+		err=$(dsp_error "$payload")
+		[ -n "$err" ] || err="dsp_failed"
+		case "$raw" in
+			*"Status: 404"*) fail "404 Not Found" "$err" ;;
+			*) fail "400 Bad Request" "$err" ;;
+		esac
+	fi
+	hdr "200 OK"
+	printf '%s\n' "$payload"
+}
+
+save_dsp_field() {
+	field="$1"
+	val="$2"
+	cur=$(dsp_payload "$(dsp_call GET)")
+	[ -n "$cur" ] || fail "503 Service Unavailable" "dsp_unavailable"
+	preset=$(dsp_field "$cur" preset)
+	bass=$(dsp_field "$cur" bass)
+	treble=$(dsp_field "$cur" treble)
+	loudness=$(dsp_field "$cur" loudness)
+	eq60=$(dsp_field "$cur" eq60)
+	eq250=$(dsp_field "$cur" eq250)
+	eq1k=$(dsp_field "$cur" eq1k)
+	eq4k=$(dsp_field "$cur" eq4k)
+	eq12k=$(dsp_field "$cur" eq12k)
+	shaper=$(dsp_field "$cur" shaper)
+	[ "$loudness" = "true" ] && loudness=1 || loudness=0
+	case "$field" in
+		bass) bass=$val ;;
+		treble) treble=$val ;;
+		loudness) valid_bool "$val" || fail "400 Bad Request" "invalid_loudness"; loudness=$(norm_bool "$val") ;;
+		eq60) eq60=$val ;;
+		eq250) eq250=$val ;;
+		eq1k) eq1k=$val ;;
+		eq4k) eq4k=$val ;;
+		eq12k) eq12k=$val ;;
+		shaper) shaper=$val ;;
+	esac
+	body="action=save&preset=custom&bass=${bass}&treble=${treble}&loudness=${loudness}&eq60=${eq60}&eq250=${eq250}&eq1k=${eq1k}&eq4k=${eq4k}&eq12k=${eq12k}&shaper=${shaper}"
+	emit_dsp POST "$body"
+}
+
+route="${PATH_INFO:-}"
+[ -n "$route" ] || route="/"
+# Allow /cgi-bin/api?endpoint=volume when PATH_INFO is unavailable
+if [ "$route" = "/" ] && [ -n "${QUERY_STRING:-}" ]; then
+	ep=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^endpoint=//p' | head -n 1)
+	[ -n "$ep" ] && route="/$ep"
+fi
+
+require_key
+method="${REQUEST_METHOD:-GET}"
+
+case "$route" in
+/|/index)
+	hdr "200 OK"
+	printf '%s\n' '{"ok":true,"endpoints":["/cgi-bin/api/status","/cgi-bin/api/volume","/cgi-bin/api/mute","/cgi-bin/api/amp","/cgi-bin/api/sub","/cgi-bin/api/input","/cgi-bin/api/standby","/cgi-bin/api/lineout","/cgi-bin/api/linein","/cgi-bin/api/temps","/cgi-bin/api/sendspin","/cgi-bin/api/sendspin/name","/cgi-bin/api/sendspin/port","/cgi-bin/api/sendspin/url","/cgi-bin/api/sendspin/unpaired","/cgi-bin/api/sendspin/enabled","/cgi-bin/api/dsp","/cgi-bin/api/dsp/presets","/cgi-bin/api/dsp/preset","/cgi-bin/api/dsp/bass","/cgi-bin/api/dsp/treble","/cgi-bin/api/dsp/loudness","/cgi-bin/api/dsp/eq60","/cgi-bin/api/dsp/eq250","/cgi-bin/api/dsp/eq1k","/cgi-bin/api/dsp/eq4k","/cgi-bin/api/dsp/eq12k","/cgi-bin/api/dsp/shaper","/cgi-bin/api/dsp/save_as","/cgi-bin/api/dsp/delete"]}'
+	;;
+/status)
+	[ "$method" = GET ] || fail "405 Method Not Allowed" "method_not_allowed"
+	st=$(audio_status)
+	[ -n "$st" ] || fail "503 Service Unavailable" "zp100d_unreachable"
+	hdr "200 OK"
+	printf '%s\n' "$st"
+	;;
+/volume)
+	if [ "$method" = GET ]; then
+		hdr "200 OK"
+		printf '{"ok":true,"volume":%s}\n' "$(audio_field volume)"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		case "$val" in ''|*[!0-9]*) fail "400 Bad Request" "invalid_volume" ;; esac
+		[ "$val" -ge 0 ] && [ "$val" -le 100 ] || fail "400 Bad Request" "invalid_volume"
+		set_audio set_volume "$val"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/mute|/amp|/sub|/linein)
+	case "$route" in
+		/mute) field=mute; cmd=set_mute ;;
+		/amp) field=amp_power; cmd=set_amp ;;
+		/sub) field=sub_enabled; cmd=set_sub ;;
+		/linein) field=linein_passthrough; cmd=set_linein ;;
+	esac
+	if [ "$method" = GET ]; then
+		hdr "200 OK"
+		printf '{"ok":true,"%s":%s}\n' "$field" "$(audio_field "$field")"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		valid_bool "$val" || fail "400 Bad Request" "invalid_bool"
+		set_audio "$cmd" "$(norm_bool "$val")"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/input)
+	if [ "$method" = GET ]; then
+		hdr "200 OK"
+		printf '{"ok":true,"input":"%s"}\n' "$(audio_field input)"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		case "$val" in sendspin|linein) ;; *) fail "400 Bad Request" "invalid_input" ;; esac
+		set_audio set_input "$val"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/standby)
+	if [ "$method" = GET ]; then
+		hdr "200 OK"
+		printf '{"ok":true,"standby_timeout_s":%s,"standby_remaining_s":%s}\n' \
+			"$(audio_field standby_timeout_s)" "$(audio_field standby_remaining_s)"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		case "$val" in ''|*[!0-9]*) fail "400 Bad Request" "invalid_standby" ;; esac
+		[ "$val" -ge 0 ] && [ "$val" -le 86400 ] || fail "400 Bad Request" "invalid_standby"
+		set_audio set_standby "$val"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/lineout)
+	if [ "$method" = GET ]; then
+		hdr "200 OK"
+		printf '{"ok":true,"lineout":"%s"}\n' "$(audio_field lineout_mode)"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		case "$val" in fixed|variable) ;; *) fail "400 Bad Request" "invalid_lineout" ;; esac
+		set_audio set_lineout "$val"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/temps)
+	[ "$method" = GET ] || fail "405 Method Not Allowed" "method_not_allowed"
+	hdr "200 OK"
+	printf '{"ok":true,"amp_temp_c":%s,"cpu_temp_c":%s}\n' "$(audio_field amp_temp_c)" "$(audio_field cpu_temp_c)"
+	;;
+/sendspin)
+	if [ "$method" = GET ]; then
+		emit_ss
+	elif [ "$method" = POST ]; then
+		read_body
+		load_ss
+		# Optional fields: name, port, url, unpaired, or value for a single field via PATH
+		name=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^name=//p' | head -n 1)
+		port=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^port=//p' | head -n 1)
+		url=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^url=//p' | head -n 1)
+		unpaired=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^unpaired=//p' | head -n 1)
+		enabled=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^enabled=//p' | head -n 1)
+		[ -n "$name" ] && ss_name=$(urldecode "$name")
+		[ -n "$port" ] && ss_port=$(urldecode "$port")
+		[ -n "$url" ] && ss_url=$(urldecode "$url")
+		[ -n "$unpaired" ] && ss_unpaired=$(norm_bool "$(urldecode "$unpaired")")
+		[ -n "$enabled" ] && ss_enabled=$(norm_bool "$(urldecode "$enabled")")
+		save_ss
+		emit_ss
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/dsp)
+	if [ "$method" = GET ]; then
+		emit_dsp GET
+	elif [ "$method" = POST ]; then
+		read_body
+		if printf '%s' "$BODY" | grep -q 'action='; then
+			emit_dsp POST "$BODY"
+		else
+			val=$(body_val)
+			[ -n "$val" ] || fail "400 Bad Request" "invalid_preset"
+			emit_dsp POST "action=load&name=$(printf '%s' "$val" | sed 's/ /+/g')"
+		fi
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/dsp/presets)
+	[ "$method" = GET ] || fail "405 Method Not Allowed" "method_not_allowed"
+	cur=$(dsp_payload "$(dsp_call GET)")
+	[ -n "$cur" ] || fail "503 Service Unavailable" "dsp_unavailable"
+	presets=$(printf '%s' "$cur" | sed -n 's/.*"presets":\(\[[^]]*\]\).*/\1/p')
+	custom=$(printf '%s' "$cur" | sed -n 's/.*"custom":\(\[[^]]*\]\).*/\1/p')
+	hdr "200 OK"
+	printf '{"ok":true,"presets":%s,"custom":%s}\n' "${presets:-[]}" "${custom:-[]}"
+	;;
+/dsp/preset)
+	if [ "$method" = GET ]; then
+		cur=$(dsp_payload "$(dsp_call GET)")
+		hdr "200 OK"
+		printf '{"ok":true,"preset":"%s"}\n' "$(dsp_field "$cur" preset)"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		[ -n "$val" ] || fail "400 Bad Request" "invalid_preset"
+		emit_dsp POST "action=load&name=$(printf '%s' "$val" | sed 's/ /+/g')"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/dsp/bass|/dsp/treble|/dsp/loudness|/dsp/eq60|/dsp/eq250|/dsp/eq1k|/dsp/eq4k|/dsp/eq12k|/dsp/shaper)
+	field=${route#/dsp/}
+	if [ "$method" = GET ]; then
+		cur=$(dsp_payload "$(dsp_call GET)")
+		hdr "200 OK"
+		printf '{"ok":true,"%s":%s}\n' "$field" "$(printf '%s' "$cur" | sed -n 's/.*"'"$field"'":\([^,}]*\).*/\1/p' | head -n 1)"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		save_dsp_field "$field" "$val"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/dsp/save_as|/dsp/delete)
+	[ "$method" = POST ] || fail "405 Method Not Allowed" "method_not_allowed"
+	read_body
+	val=$(body_val)
+	[ -n "$val" ] || fail "400 Bad Request" "invalid_preset"
+	action=${route#/dsp/}
+	emit_dsp POST "action=${action}&name=$(printf '%s' "$val" | sed 's/ /+/g')"
+	;;
+/sendspin/name|/sendspin/port|/sendspin/url|/sendspin/unpaired|/sendspin/enabled)
+	field=${route#/sendspin/}
+	load_ss
+	if [ "$method" = GET ]; then
+		case "$field" in
+			name) hdr "200 OK"; printf '{"ok":true,"name":"%s"}\n' "$(json_esc "$ss_name")" ;;
+			port) hdr "200 OK"; printf '{"ok":true,"port":%s}\n' "$(json_esc "$ss_port")" ;;
+			url) hdr "200 OK"; printf '{"ok":true,"url":"%s"}\n' "$(json_esc "$ss_url")" ;;
+			unpaired)
+				u=false; [ "$ss_unpaired" = "1" ] && u=true
+				hdr "200 OK"; printf '{"ok":true,"unpaired":%s}\n' "$u"
+				;;
+			enabled)
+				e=false; [ "$ss_enabled" = "1" ] && e=true
+				hdr "200 OK"; printf '{"ok":true,"enabled":%s}\n' "$e"
+				;;
+		esac
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		case "$field" in
+			name)
+				[ -n "$val" ] && [ "${#val}" -le 64 ] || fail "400 Bad Request" "invalid_name"
+				ss_name=$val
+				;;
+			port)
+				case "$val" in ''|*[!0-9]*) fail "400 Bad Request" "invalid_port" ;; esac
+				[ "$val" -ge 1 ] && [ "$val" -le 65535 ] || fail "400 Bad Request" "invalid_port"
+				ss_port=$val
+				;;
+			url) ss_url=$val ;;
+			unpaired)
+				valid_bool "$val" || fail "400 Bad Request" "invalid_bool"
+				ss_unpaired=$(norm_bool "$val")
+				;;
+			enabled)
+				valid_bool "$val" || fail "400 Bad Request" "invalid_bool"
+				ss_enabled=$(norm_bool "$val")
+				;;
+		esac
+		save_ss
+		emit_ss
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+*)
+	fail "404 Not Found" "unknown_endpoint"
+	;;
+esac

@@ -1,0 +1,971 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project Phoenix</title>
+<link rel="icon" href="/img/projectphoenix.img" type="image/png" sizes="32x32">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<style>
+:root{--bg:#0a0a0a;--card:#141414;--fg:#f5f5f5;--muted:#c4b56a;--acc:#f5c518;--ok:#f5c518;--warn:#f5c518;--err:#ef4444;--border:#3a3208;--badge:#2a2408;--sec:#2a2a2a;--input:#0a0a0a;--input-border:#f5c518;--pre:#050505;--ok-bg:#3a3208;--ok-fg:#f5c518;--err-bg:#3a1010;--err-fg:#fca5a5;--btn:#f5c518;--btn-fg:#111;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+h1{font-size:1.25rem;margin:0 0 12px;display:flex;flex-direction:column;align-items:stretch;gap:8px}
+h1 .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1 .brand{display:flex;align-items:center;gap:10px}
+h1 .brand img{width:40px;height:40px;border-radius:8px;border:1px solid var(--border);display:block}
+h1 .tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+h1 #sysBadge{align-self:flex-start}
+h2{font-size:1rem;margin:0 0 10px;color:var(--acc)}
+h2.cardhead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.switch{position:relative;display:inline-block;width:42px;height:24px;flex:0 0 auto}
+.switch input{opacity:0;width:0;height:0}
+.switch span{position:absolute;cursor:pointer;inset:0;background:#2a2a2a;border:1px solid var(--border);border-radius:99px}
+.switch span:before{content:"";position:absolute;height:18px;width:18px;left:2px;top:2px;background:#f5f5f5;border-radius:50%;transition:transform .15s}
+.switch input:checked+span{background:#14532d;border-color:#14532d}
+.switch input:checked+span:before{transform:translateX(18px);background:#86efac}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;max-width:1040px;margin:0 auto}
+label{display:block;margin:8px 0 4px;color:var(--muted);font-size:12px}
+.card{background:var(--card);border-radius:10px;padding:14px;border:1px solid var(--border)}
+.row{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px}
+.badge{padding:2px 8px;border-radius:99px;font-size:12px;background:var(--badge)}
+.ok{background:var(--ok-bg);color:var(--ok-fg)}.err{background:var(--err-bg);color:var(--err-fg)}
+.badge.run{background:#14532d;color:#86efac}
+.prow{padding:4px 8px;margin:4px 0;background:var(--badge);border-radius:6px}.pctl{display:flex;align-items:center;gap:6px}.pctl button{padding:2px 8px}.rank{display:inline-block;min-width:1.4em}
+.kv{font-variant-numeric:tabular-nums}
+.card pre{white-space:pre-wrap;word-break:break-word}#spkLog:empty,#repoLog:empty{display:none}
+.badge.new{background:#14532d;color:#86efac}
+button{background:var(--btn);color:var(--btn-fg);border:0;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600}
+button.sec{background:var(--sec);color:var(--fg)}button.warn{background:#b45309;color:#fff}
+input[type=range]{width:100%;accent-color:var(--acc)}input[type=text],input[type=password],select,textarea{background:var(--input);color:var(--fg);border:1px solid var(--input-border);border-radius:6px;padding:6px 8px;width:100%}
+pre{background:var(--pre);padding:8px;border-radius:6px;overflow:auto;font-size:12px;margin:8px 0 0;color:var(--muted)}
+.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);align-items:center;justify-content:center;padding:16px;z-index:20}
+.modal.open{display:flex}
+.modal .panel{width:min(560px,100%);max-height:min(80vh,640px);overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px}
+.modal h2{margin-bottom:8px}
+.eqgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:8px 0}
+.eqgrid label{margin:0;text-align:center}
+.eqgrid input[type=range]{writing-mode:vertical-lr;direction:rtl;width:18px;height:90px;margin:4px auto;display:block}
+textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-sizing:border-box}
+</style>
+</head>
+<body>
+<div style="max-width:1040px;margin:0 auto">
+<h1><span class="top"><span class="brand"><img src="/img/projectphoenix-thumb.png" alt="Project Phoenix" width="40" height="40">Project Phoenix</span><span class="tools"><span id="ssState" class="badge">SendSpin --</span><span id="castBadge" class="badge">Cast --</span><span id="airplayBadge" class="badge">AirPlay --</span><span id="sonosBadge" class="badge">Sonos --</span><span id="ethBadge" class="badge">Ethernet --</span><span id="wifiBadge" class="badge">WiFi --</span><button id="logoutBtn" class="sec" type="button">Log out</button></span></span><span id="sysBadge" class="badge">Connecting...</span></h1>
+</div>
+<div class="grid">
+  <section class="card">
+    <h2>Status</h2>
+    <label for="spkName">Speaker name (used by SendSpin, Chromecast, AirPlay and Sonos S1)</label>
+    <input id="spkName" type="text" maxlength="64" placeholder="Loading...">
+    <div class="row"><button id="spkSaveBtn">Save Name</button></div>
+    <pre id="spkLog"></pre>
+    <label for="appRepo">App updates from (GitHub owner/repo[@branch], or an https:// folder)</label>
+    <input id="appRepo" type="text" maxlength="200" placeholder="JustGav/ProjectPhoenix" spellcheck="false" autocomplete="off">
+    <div class="row"><button id="repoSaveBtn">Save Repo</button><button id="repoDefaultBtn" class="sec" type="button">Use Default</button></div>
+    <pre id="repoLog"></pre>
+    <label>Players (a higher one takes the speaker from a lower one)</label>
+    <div id="playerRows">
+      <div class="row prow" data-k="sendspin"><span><b class="rank"></b>SendSpin <span id="sendspinState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable SendSpin"><input id="ssEnable" type="checkbox"><span></span></label></span></div>
+      <div class="row prow" data-k="cast"><span><b class="rank"></b>Chromecast <span id="castState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable Chromecast"><input id="castEnable" type="checkbox"><span></span></label></span></div>
+      <div class="row prow" data-k="airplay"><span><b class="rank"></b>AirPlay <span id="airplayState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable AirPlay"><input id="airplayEnable" type="checkbox"><span></span></label></span></div>
+      <div class="row prow" data-k="sonos"><span><b class="rank"></b>Sonos S1 <span id="sonosState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable Sonos S1"><input id="sonosEnable" type="checkbox"><span></span></label></span></div>
+      <div class="row prow" data-k="linein"><span><b class="rank"></b>Line In</span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button></span></div>
+    </div>
+    <div class="row"><span>SendSpin: allow unpaired servers</span><label class="switch" title="Let any SendSpin server on the network play"><input id="ssUnpaired" type="checkbox"><span></span></label></div>
+    <div class="row"><span>SendSpin: allow pairing <span id="ssCode" class="badge kv" style="display:none"></span></span><label class="switch" title="Let a server pair with the pairing code"><input id="ssPairing" type="checkbox"><span></span></label></div>
+    <pre id="rxLog">Turn a player on to make the speaker visible to its apps.</pre>
+  </section>
+
+  <section class="card">
+    <h2>Audio &amp; Amp</h2>
+    <div class="row"><span>Volume: <b id="volVal">--</b>%</span><button id="muteBtn" class="sec">Mute</button></div>
+    <input id="volSlider" type="range" min="0" max="100" value="35">
+    <div class="row"><span>Subwoofer (80 Hz)</span><span><span id="subJack" class="badge">--</span> <button id="subBtn" class="sec">--</button></span></div>
+    <div class="row"><span>Input</span>
+      <select id="inputSel" style="width:auto"><option value="sendspin">SendSpin</option><option value="linein">Line In</option></select>
+    </div>
+    <div class="row"><span>Line-Out</span>
+      <select id="lineoutSel" style="width:auto"><option value="variable">Variable</option><option value="fixed">Fixed</option></select>
+    </div>
+    <div class="row"><span>RCA Line-In</span><span id="liJack" class="badge">--</span></div>
+    <div class="row"><span>Temps / Faults</span><span id="thermInfo" class="badge">--</span></div>
+    <div class="row"><span>Input playing</span><span id="playingInfo" class="badge">--</span></div>
+    <div class="row"><span>Class-T Amp</span><span id="ampState" class="badge">--</span></div>
+    <div class="row"><span>Front panel MCU</span><span id="m16Link" class="badge">--</span></div>
+    <div class="row"><span>Standby in</span><span id="standbyLeft" class="badge">--</span></div>
+    <label for="standbyMin">Standby timer (minutes)</label>
+    <input id="standbyMin" type="text" inputmode="numeric" value="5">
+    <div class="row"><button id="standbySaveBtn">Save Timer</button></div>
+    <pre id="standbyLog">Idle amp standby defaults to 5 minutes.</pre>
+  </section>
+
+  <section class="card">
+    <h2>DSP Profiles</h2>
+    <label for="dspPreset">Preset</label>
+    <select id="dspPreset"></select>
+    <div class="row">
+      <button id="dspLoadBtn" class="sec" type="button">Load</button>
+      <button id="dspSaveBtn" type="button">Save</button>
+    </div>
+    <label for="dspBass">Bass <b id="dspBassVal">0</b></label>
+    <input id="dspBass" type="range" min="-10" max="10" value="0">
+    <label for="dspTreble">Treble <b id="dspTrebleVal">0</b></label>
+    <input id="dspTreble" type="range" min="-10" max="10" value="0">
+    <div class="row"><span>Loudness</span><input id="dspLoudness" type="checkbox"></div>
+    <div class="eqgrid">
+      <div><label for="dspEq60">60</label><input id="dspEq60" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq60Val">0</b></div></div>
+      <div><label for="dspEq250">250</label><input id="dspEq250" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq250Val">0</b></div></div>
+      <div><label for="dspEq1k">1k</label><input id="dspEq1k" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq1kVal">0</b></div></div>
+      <div><label for="dspEq4k">4k</label><input id="dspEq4k" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq4kVal">0</b></div></div>
+      <div><label for="dspEq12k">12k</label><input id="dspEq12k" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq12kVal">0</b></div></div>
+    </div>
+    <label for="dspShaper">Shaper <b id="dspShaperVal">0</b></label>
+    <input id="dspShaper" type="range" min="0" max="100" value="0">
+    <label for="dspName">Custom profile name</label>
+    <input id="dspName" type="text" maxlength="32" placeholder="Living Room">
+    <div class="row">
+      <button id="dspSaveAsBtn" class="sec" type="button">Save As</button>
+      <button id="dspDeleteBtn" class="sec" type="button">Delete</button>
+    </div>
+    <pre id="dspLog">Profiles are saved now and applied later.</pre>
+  </section>
+
+
+  <section class="card">
+    <h2>DAC &amp; DSP</h2>
+    <div class="row"><b>Cirrus CS42416 DAC</b><span id="dacState" class="badge">--</span></div>
+    <div class="row"><span>Control link</span><span id="dacLink" class="badge">--</span></div>
+    <div class="row"><span>Codec mute L / R / Sub</span><span id="dacMutes" class="badge kv">--</span></div>
+    <div class="row" style="margin-top:28px"><b>TI TMS320VC5402 DSP</b><span id="dspHwState" class="badge">--</span></div>
+    <div class="row"><span>Kernel driver (/dev/dsp_dev)</span><span id="dspDrv" class="badge">--</span></div>
+    <div class="row"><span>Interrupt (IRL1)</span><span id="dspCtl" class="badge">--</span></div>
+    <div class="row"><span>DSP firmware</span><span id="dspFw" class="badge">--</span></div>
+    <div class="row"><span>Audio output path</span><span id="dspPath" class="badge">--</span></div>
+  </section>
+
+  <section class="card">
+    <h2 class="cardhead"><span>Wi-Fi (ath5k)</span><span id="wifiState" class="badge">--</span></h2>
+    <div class="row"><span>Wi-Fi</span><label class="switch" title="Enable Wi-Fi"><input id="wifiEnable" type="checkbox" checked><span></span></label></div>
+    <div class="row"><button id="scanBtn" class="sec">Scan Networks</button><span id="wifiIp" style="color:var(--muted)"></span></div>
+    <label for="ssidSel">Network</label>
+    <select id="ssidSel"><option value="">Scan to list networks</option><option value="__other">Other (hidden network)...</option></select>
+    <div class="row" id="ssidOtherRow" style="display:none"><input id="ssidIn" type="text" placeholder="Network name (SSID)"></div>
+    <div class="row"><input id="pskIn" type="password" placeholder="WPA2 Passphrase"></div>
+    <div class="row"><button id="wifiSaveBtn">Connect &amp; Save</button></div>
+    <pre id="wifiList">No scan yet.</pre>
+  </section>
+
+  <section class="card">
+    <h2>Credentials</h2>
+    <label for="pwCurrent">Current password</label>
+    <input id="pwCurrent" type="password" autocomplete="current-password">
+    <label for="pwNew">New password</label>
+    <input id="pwNew" type="password" autocomplete="new-password" maxlength="64">
+    <label for="pwConfirm">Confirm new password</label>
+    <input id="pwConfirm" type="password" autocomplete="new-password" maxlength="64">
+    <div class="row"><button id="pwSaveBtn">Change Password</button></div>
+    <pre id="pwLog">Use 4-64 characters. The default password is phoenix until you change it.</pre>
+    <label for="apiKey">API key</label>
+    <input id="apiKey" type="text" maxlength="64" placeholder="8-64 letters, digits, . _ -">
+    <div class="row">
+      <button id="apiSaveBtn">Save Key</button>
+      <button id="apiGenBtn" class="sec">Generate</button>
+    </div>
+    <div class="row"><button id="apiDetailsBtn" class="sec" type="button">API Details</button></div>
+    <pre id="apiLog">Ready.</pre>
+  </section>
+
+  <section class="card">
+    <h2 class="cardhead"><span>SSH Access</span><span id="sshState" class="badge">--</span></h2>
+    <label for="sshKeys">Authorized public keys (one per line, root login)</label>
+    <textarea id="sshKeys" rows="5" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@pc"></textarea>
+    <label for="sshPass">Admin password</label>
+    <input id="sshPass" type="password" autocomplete="current-password">
+    <div class="row">
+      <button id="sshSaveBtn">Save Keys</button>
+      <button id="sshGenBtn" class="sec">Generate Key Pair</button>
+    </div>
+    <div id="sshPrivBox" style="display:none">
+      <label for="sshPriv">Private key (shown once, not stored on the speaker)</label>
+      <textarea id="sshPriv" rows="8" spellcheck="false" readonly></textarea>
+      <div class="row">
+        <button id="sshDlBtn" type="button">Download</button>
+        <button id="sshCopyBtn" class="sec" type="button">Copy</button>
+        <button id="sshHideBtn" class="sec" type="button">Done</button>
+      </div>
+    </div>
+    <pre id="sshLog">Paste the contents of your id_ed25519.pub, or generate a key pair here. Then: ssh root@&lt;this address&gt;</pre>
+  </section>
+
+  <section class="card">
+    <h2 class="cardhead"><span>Apps</span><span id="appsState" class="badge">--</span></h2>
+    <div class="row"><span id="appsRelease" class="kv"></span><button id="appsCheckBtn" class="sec" type="button">Check for Updates</button></div>
+    <div id="appRows"></div>
+    <pre id="appsLog">Check for updates from the repository set in Status, or upload a replacement SH-4 build of one app. The app is stopped, replaced and started again; if it does not keep running, the previous version is put back.</pre>
+  </section>
+</div>
+<div id="apiModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="apiModalTitle">
+  <div class="panel">
+    <h2 id="apiModalTitle">API Details</h2>
+    <pre id="apiHelp">Header: X-API-Key: &lt;key&gt;
+GET  /cgi-bin/api
+GET  /cgi-bin/api/status
+GET/POST /cgi-bin/api/volume     0-100
+GET/POST /cgi-bin/api/mute       0|1
+GET/POST /cgi-bin/api/amp        Class-T on/off
+GET/POST /cgi-bin/api/sub        0|1
+GET/POST /cgi-bin/api/input      sendspin|linein
+GET/POST /cgi-bin/api/standby    seconds, default 300
+GET/POST /cgi-bin/api/lineout    fixed|variable
+GET/POST /cgi-bin/api/linein     0|1
+GET  /cgi-bin/api/temps
+GET/POST /cgi-bin/api/sendspin
+GET/POST /cgi-bin/api/sendspin/{name,port,url,unpaired,enabled}
+GET/POST /cgi-bin/api/dsp
+GET  /cgi-bin/api/dsp/presets
+GET/POST /cgi-bin/api/dsp/preset     flat|bass|vocal|night|loudness|name
+GET/POST /cgi-bin/api/dsp/bass       -10..10
+GET/POST /cgi-bin/api/dsp/treble     -10..10
+GET/POST /cgi-bin/api/dsp/loudness   0|1
+GET/POST /cgi-bin/api/dsp/eq60       -10..10
+GET/POST /cgi-bin/api/dsp/eq250      -10..10
+GET/POST /cgi-bin/api/dsp/eq1k       -10..10
+GET/POST /cgi-bin/api/dsp/eq4k       -10..10
+GET/POST /cgi-bin/api/dsp/eq12k      -10..10
+GET/POST /cgi-bin/api/dsp/shaper     0..100
+POST /cgi-bin/api/dsp/save_as    value=name
+POST /cgi-bin/api/dsp/delete     value=name
+POST body: value=... or {"value":...}</pre>
+    <div class="row"><button id="apiModalClose" class="sec" type="button">Close</button></div>
+  </div>
+</div>
+
+<script>
+try {
+  if (sessionStorage.getItem("zp100-login") !== "ok") location.replace("/");
+} catch (e) { location.replace("/"); }
+const $ = id => document.getElementById(id);
+let curAudio = {};
+
+$("logoutBtn").onclick = () => {
+  try { sessionStorage.removeItem("zp100-login"); } catch (e) {}
+  location.replace("/");
+};
+
+async function postForm(url, data) {
+  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"}, body:new URLSearchParams(data)});
+  return r.json();
+}
+async function setAudio(cmd, val) {
+  const d = await postForm("/cgi-bin/audio", {cmd, val:String(val)});
+  if (d.ok) renderAudio(d);
+}
+function renderAudio(a) {
+  curAudio = a;
+  $("volVal").textContent = a.volume;
+  $("volSlider").value = a.volume;
+  $("muteBtn").textContent = a.mute ? "Unmute" : "Mute";
+  $("subJack").textContent = a.sub_connected ? "Plugged" : "Unplugged";
+  $("subBtn").textContent = a.sub_enabled ? "Enabled" : "Muted";
+  $("inputSel").value = a.input || (a.linein_passthrough ? "linein" : "sendspin");
+  $("lineoutSel").value = a.lineout_mode || "variable";
+  $("liJack").textContent = a.linein_connected ? "Plugged" : "Unplugged";
+  const fault = a.fault || a.thermal || a.overload;
+  const temp = a.amp_temp_c == null ? "--" : (a.amp_temp_c + "C");
+  const faultKnown = a.m16_proto !== "rincon" || a.hw_fault != null;
+  $("thermInfo").textContent = temp + " / " + (fault ? "FAULT" : (faultKnown ? "OK" : "--"));
+  $("thermInfo").className = "badge " + (fault ? "err" : (faultKnown ? "ok" : ""));
+  $("m16Link").textContent = a.m16_connected ? ("M16 " + (a.m16_version || "ok")) : "Not connected";
+  $("m16Link").className = "badge " + (a.m16_connected ? "ok" : "err");
+  const playing = a.input_playing || "idle";
+  $("playingInfo").textContent = playing === "linein" ? "Line In" : (playing === "sendspin" ? "SendSpin" : "Idle");
+  $("playingInfo").className = "badge " + (playing === "idle" ? "" : "ok");
+  $("ampState").textContent = a.amp_power ? "On" : "Standby";
+  $("ampState").className = "badge " + (a.amp_power ? "ok" : "");
+  const left = a.standby_remaining_s || 0;
+  $("standbyLeft").textContent = a.amp_power ? (Math.floor(left / 60) + "m " + (left % 60) + "s") : "Amp off";
+  if (document.activeElement !== $("standbyMin") && a.standby_timeout_s != null)
+    $("standbyMin").value = String(Math.round(a.standby_timeout_s / 60) || 0);
+}
+
+const rx = {cast:{label:"Cast", cgi:"/cgi-bin/cast"}, airplay:{label:"AirPlay", cgi:"/cgi-bin/airplay"}, sonos:{label:"Sonos", cgi:"/cgi-bin/sonos"}};
+const rxErr = {cast_start_failed:"failed to start", airplay_start_failed:"failed to start", sonos_start_failed:"failed to start",
+  invalid_name:"name must be 1-64 characters, no quotes or backslashes", origin_check_failed:"refused (cross-origin)",
+  tls_failed:"TLS setup failed", crypto_failed:"key setup failed", mdns_failed:"mDNS advertisement failed",
+  listen_failed:"port already in use", ssdp_failed:"SSDP port already in use", lower_priority:"refused: a higher-priority source is playing"};
+function rxState(d) {
+  if (!d.enabled) return ["Disabled", "err"];
+  if (d.error && !d.running) return ["Error", "err"];
+  if (!d.running) return ["Stopped", "err"];
+  if (d.ready === false) return ["Starting", ""];
+  return d.playing ? ["Running", "run"] : ["Idle", "ok"];
+}
+async function refreshRx(k) {
+  try {
+    const d = await (await fetch(rx[k].cgi, {cache:"no-store"})).json();
+    const [t, c] = rxState(d);
+    $(k + "Badge").textContent = rx[k].label + " " + t; $(k + "Badge").className = "badge " + c;
+    $(k + "State").textContent = t; $(k + "State").className = "badge " + c;
+    if (document.activeElement !== $(k + "Enable")) $(k + "Enable").checked = !!d.enabled;
+    rx[k].keys = d.keys;  /* undefined for Sonos: it makes no keys */
+    if (d.enabled && d.keys === false && !d.error)
+      $("rxLog").textContent = "Generating encryption keys: this takes several minutes and the speaker will be slow until it finishes.";
+    if (d.error) $("rxLog").textContent = "Error: " + (rxErr[d.error] || d.error);
+  } catch (e) {
+    $(k + "Badge").textContent = rx[k].label + " Unavailable"; $(k + "Badge").className = "badge err";
+  }
+}
+let rxBusy = false;
+async function refreshReceivers() {
+  if (rxBusy) return;  /* each CGI costs ~0.5 s of SH-4 time: never let polls pile up */
+  rxBusy = true;
+  try { await Promise.all(Object.keys(rx).map(refreshRx)); } finally { rxBusy = false; }
+}
+Object.keys(rx).forEach(k => {
+  $(k + "Enable").onchange = async () => {
+    const on = $(k + "Enable").checked;
+    if (on && rx[k].keys === false &&
+        !confirm("Enabling " + rx[k].label + " for the first time generates its encryption keys.\n\n" +
+                 "This takes several minutes on the ZP100. Until it finishes, the speaker and this " +
+                 "dashboard will be slow or unresponsive. The keys are saved, so this happens only once.\n\nContinue?")) {
+      $(k + "Enable").checked = false;
+      return;
+    }
+    $("rxLog").textContent = (on ? "Starting " : "Stopping ") + rx[k].label + "..." +
+      (on && rx[k].keys === false ? " Generating keys, this takes several minutes." : "");
+    const r = await postForm(rx[k].cgi, {enabled: on ? "1" : "0"});
+    $("rxLog").textContent = r.ok ? (rx[k].label + (r.enabled ? " enabled." : " disabled.")) :
+      ("Error: " + (rxErr[r.error] || r.error || "toggle_failed"));
+    refreshReceivers();
+  };
+});
+
+const prioNames = {sendspin:"SendSpin", airplay:"AirPlay", cast:"Cast", sonos:"Sonos S1", linein:"Line In"};
+let prioOrder = ["sendspin", "airplay", "cast", "sonos", "linein"];
+function renderPrio() {
+  const box = $("playerRows");
+  const rows = {};
+  box.querySelectorAll(".prow").forEach(r => { rows[r.dataset.k] = r; });
+  const order = prioOrder.filter(k => rows[k]);
+  Object.keys(rows).forEach(k => { if (!order.includes(k)) order.push(k); });
+  order.forEach((k, i) => {
+    const r = rows[k];
+    box.appendChild(r);  /* re-append in priority order */
+    r.querySelector(".rank").textContent = (i + 1) + ". ";
+    r.querySelector(".pup").disabled = i === 0;
+    r.querySelector(".pdn").disabled = i === order.length - 1;
+  });
+}
+async function movePrio(k, step) {
+  const i = prioOrder.indexOf(k), j = i + step;
+  if (i < 0 || j < 0 || j >= prioOrder.length) return;
+  [prioOrder[i], prioOrder[j]] = [prioOrder[j], prioOrder[i]];
+  renderPrio();
+  const r = await postForm("/cgi-bin/priority", {order: prioOrder.join(",")});
+  $("rxLog").textContent = r.ok ? ("Priority saved: " + prioOrder.map(x => prioNames[x] || x).join(" > ") + ".") :
+    ("Error: " + (r.error || "save_failed"));
+  refreshPrio();
+}
+document.querySelectorAll("#playerRows .prow").forEach(r => {
+  r.querySelector(".pup").onclick = () => movePrio(r.dataset.k, -1);
+  r.querySelector(".pdn").onclick = () => movePrio(r.dataset.k, 1);
+});
+async function refreshPrio() {
+  try {
+    const d = await (await fetch("/cgi-bin/priority", {cache:"no-store"})).json();
+    if (d.ok && d.order) prioOrder = Array.isArray(d.order) ? d.order : String(d.order).split(",");
+  } catch (e) {}
+  renderPrio();
+}
+
+let dspSavedPreset = "";
+function onOff(el, on, yes, no) { el.textContent = on ? yes : no; el.className = "badge " + (on ? "ok" : "err"); }
+function renderAudioHw(d) {
+  const a = d.audio || {};
+  const hw = d.audio_hw || {};
+  const st = a.hw_status;
+  const link = !!a.m16_connected;
+  onOff($("dacLink"), link, "M16 " + (a.m16_version || "ok"), "Not connected");
+  if (link && st != null) {
+    const m = ch => (st & ch) ? "Muted" : "On";
+    $("dacMutes").textContent = m(0x2000) + " / " + m(0x4000) + " / " + m(0x8000);
+    $("dacMutes").className = "badge kv " + ((st & 0xE000) === 0 ? "ok" : "");
+    const allMuted = (st & 0xE000) === 0xE000;
+    $("dacState").textContent = allMuted ? "Muted" : "Unmuted"; $("dacState").className = "badge " + (allMuted ? "" : "run");
+  } else {
+    $("dacMutes").textContent = "--";
+    $("dacState").textContent = link ? "--" : "No link"; $("dacState").className = "badge " + (link ? "" : "err");
+  }
+  const drv = !!hw.dsp_dev;
+  onOff($("dspDrv"), drv, "Present", "Not present");
+  const irqMode = hw.dsp_irq || "none";
+  const irqOk = irqMode === "irq" || irqMode === "irq_idle";
+  onOff($("dspCtl"), irqOk, irqMode === "irq" ? "Delivered" : "Idle (masked)",
+        irqMode === "poll" ? "Polling" : (irqMode === "storm_poll" ? "Flood, polling" : "Off"));
+  onOff($("dspFw"), !!hw.dsp_fw, "Loaded", "Not loaded");
+  onOff($("dspPath"), drv && !!hw.dsp_fw, "Ready", "Not available");
+  $("dspHwState").textContent = drv && hw.dsp_fw ? "Running" :
+    (hw.dsp_state === "failed" ? "Failed" : (drv ? "Not booted" : "No driver"));
+  $("dspHwState").className = "badge " + (drv && hw.dsp_fw ? "run" : "err");
+}
+let speakerPlaying = false;  /* from the last status reply: sets the refresh rate */
+async function refreshStatus() {
+  try {
+    const d = await (await fetch("/cgi-bin/status")).json();
+    $("sysBadge").textContent = d.hostname + " · " + Math.round((d.mem_avail_kb||0)/1024) + "MB free";
+    $("sysBadge").className = "badge ok";
+    $("ethBadge").textContent = d.eth_connected ? "Ethernet Connected" : "Ethernet Not connected";
+    $("ethBadge").className = "badge " + (d.eth_connected ? "run" : "err");
+    $("wifiBadge").textContent = d.wifi_connected ? "WiFi Connected" : "WiFi Not connected";
+    $("wifiBadge").className = "badge " + (d.wifi_connected ? "run" : "err");
+    if (d.audio && d.audio.ok) {
+      renderAudio(d.audio);
+      const ip = d.audio.input_playing;
+      speakerPlaying = !!d.audio.playing || (!!ip && ip !== "idle");
+    }
+    renderAudioHw(d);
+  } catch (e) {
+    $("sysBadge").textContent = "Offline"; $("sysBadge").className = "badge err";
+    $("ethBadge").textContent = "Ethernet Not connected"; $("ethBadge").className = "badge err";
+    $("wifiBadge").textContent = "WiFi Not connected"; $("wifiBadge").className = "badge err";
+  }
+}
+async function refreshName() {
+  try {
+    const d = await (await fetch("/cgi-bin/name", {cache:"no-store"})).json();
+    if (d.ok) {
+      $("spkName").placeholder = d.name || "";
+      if (document.activeElement !== $("spkName")) $("spkName").value = d.name || "";
+    }
+  } catch (e) { /* keep what is shown */ }
+}
+$("spkSaveBtn").onclick = async () => {
+  const name = $("spkName").value.trim();
+  if (!name) { $("spkLog").textContent = "Enter a speaker name."; return; }
+  $("spkLog").textContent = "Saving...";
+  const r = await postForm("/cgi-bin/name", {name});
+  $("spkLog").textContent = r.ok ?
+    ("Name saved: " + r.name + "." + (r.restarted ? " SendSpin restarted;" : "") + " Enabled receivers re-advertise it.") :
+    ("Error: " + (rxErr[r.error] || r.error || "save_failed"));
+  if (r.ok) { $("spkName").value = r.name; refreshSendspin(); refreshReceivers(); }
+};
+async function refreshSendspin() {
+  try {
+    const d = await (await fetch("/cgi-bin/sendspin", {cache:"no-store"})).json();
+    $("ssState").textContent = "SendSpin " + (!d.installed ? "Not installed" : (!d.enabled ? "Disabled" : (d.running ? "Running" : "Stopped")));
+    $("ssState").className = "badge " + (d.running && d.enabled ? "run" : "err");
+    const [t, c] = !d.installed ? ["Not installed", "err"] :
+      rxState({enabled: d.enabled, running: d.running, playing: d.playing});
+    $("sendspinState").textContent = t; $("sendspinState").className = "badge " + c;
+    if (document.activeElement !== $("ssEnable")) $("ssEnable").checked = !!d.enabled;
+    if (document.activeElement !== $("ssUnpaired")) $("ssUnpaired").checked = !!d.unpaired;
+    if (document.activeElement !== $("ssPairing")) $("ssPairing").checked = !!d.pairing;
+    const code = d.pairing && d.pairing_code ? d.pairing_code : "";
+    $("ssCode").textContent = code ? ("Code " + code.slice(0, 4) + " " + code.slice(4)) : "";
+    $("ssCode").style.display = code ? "" : "none";
+  } catch (e) {
+    $("ssState").textContent = "SendSpin Unavailable";
+    $("ssState").className = "badge err";
+    $("sendspinState").textContent = "Unavailable"; $("sendspinState").className = "badge err";
+  }
+}
+/* One entry per network name, strongest access point first; hidden SSIDs are typed in. */
+function fillSsids(networks) {
+  const best = {};
+  networks.forEach(n => { if (n.ssid && (best[n.ssid] == null || n.rssi > best[n.ssid])) best[n.ssid] = n.rssi; });
+  const sel = $("ssidSel"), keep = sel.value;
+  sel.innerHTML = "";
+  const add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+  const names = Object.keys(best).sort((x, y) => best[y] - best[x]);
+  if (!names.length) add("", "No networks found");
+  names.forEach(n => add(n, n + "  (" + best[n] + " dBm)"));
+  add("__other", "Other (hidden network)...");
+  if (keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+  showOtherSsid();
+}
+function showOtherSsid() { $("ssidOtherRow").style.display = $("ssidSel").value === "__other" ? "" : "none"; }
+function chosenSsid() { const v = $("ssidSel").value; return v === "__other" ? $("ssidIn").value.trim() : v; }
+$("ssidSel").onchange = showOtherSsid;
+async function refreshWifi() {
+  try {
+    const d = await (await fetch("/cgi-bin/wifi")).json();
+    const wifiOn = d.enabled !== false;
+    $("wifiState").textContent = wifiOn ? (d.state + (d.ssid ? " (" + d.ssid + ")" : "")) : "DISABLED";
+    $("wifiState").className = "badge " + (wifiOn && d.state === "COMPLETED" ? "run" : (wifiOn ? "" : "err"));
+    if (document.activeElement !== $("wifiEnable")) $("wifiEnable").checked = wifiOn;
+    $("scanBtn").disabled = !wifiOn;
+    $("wifiSaveBtn").disabled = !wifiOn;
+    $("wifiIp").textContent = d.ip || "";
+    if (d.networks && d.networks.length) {
+      fillSsids(d.networks);
+      $("wifiList").textContent = d.networks.length + " access points found. Pick a network above.";
+    }
+  } catch (e) {}
+}
+const dspBuiltins = {flat:"Flat", bass:"Bass Boost", vocal:"Vocal", night:"Night", loudness:"Loudness"};
+function dspVal(id) { return $(id).value; }
+function setDspLabel(id, valId) { $(valId).textContent = $(id).value; }
+function fillDsp(d) {
+  const sel = $("dspPreset");
+  const keep = sel.value;
+  sel.innerHTML = "";
+  (d.presets || Object.keys(dspBuiltins)).forEach(id => {
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = dspBuiltins[id] || id;
+    sel.appendChild(opt);
+  });
+  (d.custom || []).forEach(name => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    sel.appendChild(opt);
+  });
+  const customOpt = document.createElement("option");
+  customOpt.value = "custom";
+  customOpt.textContent = "Custom";
+  sel.appendChild(customOpt);
+  sel.value = d.preset || keep || "flat";
+  dspSavedPreset = d.preset || dspSavedPreset;
+  if (![...sel.options].some(o => o.value === sel.value)) sel.value = "custom";
+  $("dspBass").value = d.bass;
+  $("dspTreble").value = d.treble;
+  $("dspLoudness").checked = !!d.loudness;
+  $("dspEq60").value = d.eq60;
+  $("dspEq250").value = d.eq250;
+  $("dspEq1k").value = d.eq1k;
+  $("dspEq4k").value = d.eq4k;
+  $("dspEq12k").value = d.eq12k;
+  $("dspShaper").value = d.shaper;
+  setDspLabel("dspBass", "dspBassVal");
+  setDspLabel("dspTreble", "dspTrebleVal");
+  setDspLabel("dspEq60", "dspEq60Val");
+  setDspLabel("dspEq250", "dspEq250Val");
+  setDspLabel("dspEq1k", "dspEq1kVal");
+  setDspLabel("dspEq4k", "dspEq4kVal");
+  setDspLabel("dspEq12k", "dspEq12kVal");
+  setDspLabel("dspShaper", "dspShaperVal");
+}
+function dspForm() {
+  return {
+    action: "save",
+    preset: $("dspPreset").value || "custom",
+    bass: dspVal("dspBass"),
+    treble: dspVal("dspTreble"),
+    loudness: $("dspLoudness").checked ? "1" : "0",
+    eq60: dspVal("dspEq60"),
+    eq250: dspVal("dspEq250"),
+    eq1k: dspVal("dspEq1k"),
+    eq4k: dspVal("dspEq4k"),
+    eq12k: dspVal("dspEq12k"),
+    shaper: dspVal("dspShaper")
+  };
+}
+async function refreshDsp() {
+  try {
+    const d = await (await fetch("/cgi-bin/dsp", {cache:"no-store"})).json();
+    if (d.ok) fillDsp(d);
+  } catch (e) {
+    $("dspLog").textContent = "DSP profiles unavailable.";
+  }
+}
+function renderSsh(d) {
+  $("sshState").textContent = d.count ? (d.count + (d.count === 1 ? " key" : " keys")) : "no keys";
+  if (document.activeElement !== $("sshKeys")) $("sshKeys").value = d.text || "";
+}
+/* ---- Apps: per-app updates on the APPS partition (/cgi-bin/apps, pp-app) ---- */
+const APP_LABELS = {"zp100-sendspin":"SendSpin", "zp100-cast":"Chromecast", "zp100-airplay":"AirPlay",
+  "zp100-sonos":"Sonos S1", "zp100d":"Hardware (zp100d)"};
+const APP_ERRORS = {
+  not_sh4_binary: "That file is not an SH-4 Linux program.",
+  bad_size: "That file is empty or larger than 4 MB.",
+  app_did_not_start: "The new version did not keep running, so the previous version was put back.",
+  no_apps_partition: "This speaker has no APPS partition yet (it needs the new flash layout).",
+  no_space: "Not enough space on the APPS partition.",
+  busy: "Another app update is still running.",
+  short_upload: "The upload was cut short. Try again.",
+  bad_repo: "That is not a repository the speaker can use. Enter owner/repo, owner/repo@branch, or an https:// address.",
+  clock_not_set: "The speaker's clock is not set yet, so the repository's certificate cannot be checked. Wait a minute for network time and try again.",
+  certificate_rejected: "The repository's certificate was not trusted.",
+  not_found: "The repository has no ZP100/apps/index.txt (check the repository name and branch).",
+  fetch_failed: "The speaker could not reach the repository.",
+  bad_index: "The repository's app list is not in the expected format.",
+  not_in_index: "The repository does not publish this app.",
+  checksum_mismatch: "The download did not match the repository's checksum, so nothing was installed.",
+  too_large: "The repository's file is too large."
+};
+let appsCheck = null;   /* last /cgi-bin/apps?action=check result, by app name */
+let appsData = null;
+let appsWorking = false;
+function appEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function renderApps(d) {
+  appsData = d;
+  $("appsState").textContent = d.partition ? Math.round((d.free_kb || 0) / 1024 * 10) / 10 + " MB free" : "No APPS partition";
+  $("appsRelease").textContent = d.release ? "Firmware " + d.release : "";
+  if (document.activeElement !== $("appRepo")) $("appRepo").value = d.repo || "";
+  const box = $("appRows");
+  box.textContent = "";
+  for (const a of d.apps || []) {
+    const row = appEl("div", "row prow");
+    const info = appEl("span");
+    info.appendChild(appEl("b", "", APP_LABELS[a.name] || a.name));
+    info.appendChild(document.createTextNode(" "));
+    const ver = a.version && a.version !== "custom" && a.version !== "factory" ? a.version :
+      String(a.sha256 || "").slice(0, 8);
+    const src = (a.source === "uploaded" ? (a.version === "custom" ? "Uploaded " : "Updated ") : "Factory ") + ver;
+    info.appendChild(appEl("span", "badge", src + (a.running ? " · running" : "")));
+    const chk = appsCheck && appsCheck[a.name];
+    if (chk && chk.update) {
+      info.appendChild(document.createTextNode(" "));
+      info.appendChild(appEl("span", "badge new", "New " + chk.available));
+    }
+    row.appendChild(info);
+    const ctl = appEl("span", "pctl");
+    if (chk && chk.update) {
+      const ub = appEl("button", "", "Update");
+      ub.type = "button";
+      ub.disabled = !d.partition || appsWorking;
+      ub.title = "Download " + chk.available + " (" + Math.ceil((chk.size || 0) / 1024) + " KB) from the repository";
+      ub.onclick = () => updateApp(a.name, chk);
+      ctl.appendChild(ub);
+    }
+    const pick = appEl("input");
+    pick.type = "file";
+    pick.style.display = "none";
+    pick.onchange = () => { if (pick.files && pick.files[0]) uploadApp(a.name, pick.files[0]); pick.value = ""; };
+    const up = appEl("button", "sec", "Upload");
+    up.type = "button";
+    up.disabled = !d.partition || appsWorking;
+    up.onclick = () => pick.click();
+    ctl.appendChild(pick);
+    ctl.appendChild(up);
+    if (a.source === "uploaded") {
+      const rs = appEl("button", "sec", "Factory");
+      rs.type = "button";
+      rs.disabled = appsWorking;
+      rs.title = "Go back to the version built into the firmware";
+      rs.onclick = () => resetApp(a.name);
+      ctl.appendChild(rs);
+    }
+    row.appendChild(ctl);
+    box.appendChild(row);
+  }
+}
+async function refreshApps() {
+  try {
+    const d = await (await fetch("/cgi-bin/apps", {cache:"no-store"})).json();
+    if (d.ok) renderApps(d);
+  } catch (e) {
+    $("appsLog").textContent = "Apps unavailable.";
+  }
+}
+async function appAction(name, action, body, what) {
+  if (appsWorking) return;
+  appsWorking = true;
+  const label = APP_LABELS[name] || name;
+  $("appsLog").textContent = label + ": " + what + " (stopping, replacing, restarting)...";
+  try {
+    const opts = {method:"POST"};
+    if (body) { opts.headers = {"Content-Type":"application/octet-stream"}; opts.body = body; }
+    const r = await fetch("/cgi-bin/apps?app=" + encodeURIComponent(name) + "&action=" + action, opts);
+    const d = await r.json();
+    if (d.ok) {
+      const st = d.state === "running" ? "running" : d.state === "disabled" ? "installed (turned off, so not started)" : d.state;
+      $("appsLog").textContent = label + ": " + (action === "reset" ? "back on the factory version, " :
+        "updated" + (d.version && d.version !== "custom" ? " to " + d.version : "") + ", ") + st +
+        (d.sha256 ? "\nsha256 " + d.sha256 : "");
+      if (action === "update" && appsCheck && appsCheck[name]) appsCheck[name].update = false;
+      else appsCheck = null;   /* an upload or reset changes what runs: check again for offers */
+    } else {
+      $("appsLog").textContent = label + ": " + (APP_ERRORS[d.error] || ("Error: " + (d.error || "update_failed")));
+    }
+  } catch (e) {
+    $("appsLog").textContent = label + ": the speaker did not answer. Refresh to see the app's state.";
+  } finally {
+    appsWorking = false;
+    refreshApps();
+    refreshReceivers();
+  }
+}
+function uploadApp(name, file) {
+  const label = APP_LABELS[name] || name;
+  if (!confirm("Replace " + label + " with " + file.name + " (" + Math.ceil(file.size / 1024) + " KB)?\n" +
+      "It will be stopped and restarted.")) return;
+  appAction(name, "upload", file, "uploading " + file.name);
+}
+function updateApp(name, chk) {
+  const label = APP_LABELS[name] || name;
+  if (!confirm("Update " + label + " to " + chk.available + " from " + (appsData && appsData.repo || "the repository") + "?\n" +
+      "It will be downloaded, checked, stopped and restarted.")) return;
+  appAction(name, "update", null, "downloading " + chk.available);
+}
+async function checkApps() {
+  if (appsWorking) return;
+  $("appsCheckBtn").disabled = true;
+  $("appsLog").textContent = "Checking " + ((appsData && appsData.repo) || "the repository") + "...";
+  try {
+    const d = await (await fetch("/cgi-bin/apps?action=check", {cache:"no-store"})).json();
+    if (!d.ok) {
+      $("appsLog").textContent = APP_ERRORS[d.error] || ("Error: " + (d.error || "check_failed"));
+      return;
+    }
+    appsCheck = {};
+    for (const a of d.apps || []) appsCheck[a.name] = a;
+    const n = (d.apps || []).filter(a => a.update).length;
+    let msg = n ? n + (n === 1 ? " update" : " updates") + " available from " + d.repo + "." :
+      "Every app matches " + d.repo + ".";
+    if (d.image && d.release && d.image !== d.release)
+      msg += "\nThe repository's apps were built for firmware " + d.image + "; this speaker runs " + d.release +
+        ". If an updated app does not start, it is put back automatically.";
+    $("appsLog").textContent = msg;
+    if (appsData) renderApps(appsData);
+  } catch (e) {
+    $("appsLog").textContent = "The speaker did not answer the update check.";
+  } finally {
+    $("appsCheckBtn").disabled = false;
+  }
+}
+$("appsCheckBtn").onclick = checkApps;
+async function saveRepo(value) {
+  $("repoLog").textContent = "Saving...";
+  try {
+    const r = await postForm("/cgi-bin/apps?action=repo", {repo: value});
+    if (r.ok) {
+      $("appRepo").value = r.repo;
+      $("repoLog").textContent = "App updates now come from " + r.repo + (r.is_default ? " (the default)." : ".");
+      appsCheck = null;
+      refreshApps();
+    } else {
+      $("repoLog").textContent = APP_ERRORS[r.error] || ("Error: " + (r.error || "save_failed"));
+    }
+  } catch (e) {
+    $("repoLog").textContent = "The speaker did not answer.";
+  }
+}
+$("repoSaveBtn").onclick = () => saveRepo($("appRepo").value.trim());
+$("repoDefaultBtn").onclick = () => saveRepo("");
+function resetApp(name) {
+  const label = APP_LABELS[name] || name;
+  if (!confirm("Put " + label + " back to the version built into the firmware? It will be restarted.")) return;
+  appAction(name, "reset", null, "resetting");
+}
+
+async function refreshSsh() {
+  try {
+    const d = await (await fetch("/cgi-bin/sshkeys", {cache:"no-store"})).json();
+    if (d.ok) renderSsh(d);
+  } catch (e) {
+    $("sshLog").textContent = "SSH keys unavailable.";
+  }
+}
+async function refreshApiKey() {
+  try {
+    const d = await (await fetch("/cgi-bin/apikey", {cache:"no-store"})).json();
+    if (d.ok && document.activeElement !== $("apiKey")) $("apiKey").value = d.key || "";
+  } catch (e) {
+    $("apiLog").textContent = "API key unavailable.";
+  }
+}
+$("volSlider").onchange = e => setAudio("set_volume", e.target.value);
+$("muteBtn").onclick = () => setAudio("set_mute", curAudio.mute ? 0 : 1);
+$("subBtn").onclick = () => setAudio("set_sub", curAudio.sub_enabled ? 0 : 1);
+$("inputSel").onchange = e => setAudio("set_input", e.target.value);
+$("lineoutSel").onchange = e => setAudio("set_lineout", e.target.value);
+$("standbySaveBtn").onclick = async () => {
+  const mins = parseInt($("standbyMin").value, 10);
+  if (!Number.isFinite(mins) || mins < 0 || mins > 1440) {
+    $("standbyLog").textContent = "Enter 0-1440 minutes.";
+    return;
+  }
+  const d = await postForm("/cgi-bin/audio", {cmd:"set_standby", val:String(mins * 60)});
+  $("standbyLog").textContent = d.ok ? ("Standby timer set to " + mins + " min.") : ("Error: " + (d.error || "save_failed"));
+  if (d.ok) renderAudio(d);
+};
+async function setSendspinAccess(field, on, what) {
+  $("rxLog").textContent = (on ? "Allowing " : "Stopping ") + what + "... SendSpin restarts, so a playing stream stops.";
+  const r = await postForm("/cgi-bin/sendspin", {[field]: on ? "1" : "0"});
+  $("rxLog").textContent = r.ok ? ("SendSpin " + what + (on ? " allowed." : " turned off.") +
+    (field === "pairing" && on ? (r.pairing_code ? " Enter code " + r.pairing_code + " in the server." : " The code appears once SendSpin has started.") : "")) :
+    ("Error: " + (r.error || "save_failed"));
+  refreshSendspin();
+}
+$("ssUnpaired").onchange = () => setSendspinAccess("unpaired", $("ssUnpaired").checked, "unpaired servers");
+$("ssPairing").onchange = () => setSendspinAccess("pairing", $("ssPairing").checked, "pairing");
+$("ssEnable").onchange = async () => {
+  const enable = $("ssEnable").checked;
+  $("rxLog").textContent = enable ? "Enabling SendSpin..." : "Disabling SendSpin...";
+  const r = await postForm("/cgi-bin/sendspin", {enabled: enable ? "1" : "0"});
+  $("rxLog").textContent = r.ok ? (r.enabled ? "SendSpin enabled." : "SendSpin disabled.") : ("Error: " + (r.error || "toggle_failed"));
+  refreshSendspin();
+};
+["dspBass","dspTreble","dspEq60","dspEq250","dspEq1k","dspEq4k","dspEq12k","dspShaper"].forEach(id => {
+  $(id).oninput = () => {
+    setDspLabel(id, id + "Val");
+    $("dspPreset").value = "custom";
+  };
+});
+$("dspLoudness").onchange = () => { $("dspPreset").value = "custom"; };
+$("dspLoadBtn").onclick = async () => {
+  const r = await postForm("/cgi-bin/dsp", {action:"load", name:$("dspPreset").value});
+  $("dspLog").textContent = r.ok ? ("Loaded " + r.preset + ". Saved for later.") : ("Error: " + (r.error || "load_failed"));
+  if (r.ok) fillDsp(r);
+};
+$("dspSaveBtn").onclick = async () => {
+  const r = await postForm("/cgi-bin/dsp", dspForm());
+  $("dspLog").textContent = r.ok ? "DSP profile saved for later." : ("Error: " + (r.error || "save_failed"));
+  if (r.ok) fillDsp(r);
+};
+$("dspSaveAsBtn").onclick = async () => {
+  const name = $("dspName").value.trim();
+  if (!name) {
+    $("dspLog").textContent = "Enter a custom profile name.";
+    return;
+  }
+  const saved = await postForm("/cgi-bin/dsp", dspForm());
+  if (!saved.ok) {
+    $("dspLog").textContent = "Error: " + (saved.error || "save_failed");
+    return;
+  }
+  const r = await postForm("/cgi-bin/dsp", {action:"save_as", name});
+  $("dspLog").textContent = r.ok ? ("Saved profile " + name + ".") : ("Error: " + (r.error || "save_failed"));
+  if (r.ok) fillDsp(r);
+};
+$("dspDeleteBtn").onclick = async () => {
+  const name = $("dspPreset").value;
+  const r = await postForm("/cgi-bin/dsp", {action:"delete", name});
+  $("dspLog").textContent = r.ok ? ("Deleted " + name + ".") : ("Error: " + (r.error || "delete_failed"));
+  if (r.ok) fillDsp(r);
+};
+$("apiSaveBtn").onclick = async () => {
+  const r = await postForm("/cgi-bin/apikey", {action:"set", key:$("apiKey").value});
+  $("apiLog").textContent = r.ok ? "API key saved." : ("Error: " + (r.error || "save_failed"));
+  if (r.ok) $("apiKey").value = r.key;
+};
+$("apiGenBtn").onclick = async () => {
+  const r = await postForm("/cgi-bin/apikey", {action:"generate"});
+  $("apiLog").textContent = r.ok ? "New API key generated." : ("Error: " + (r.error || "generate_failed"));
+  if (r.ok) $("apiKey").value = r.key;
+};
+$("sshSaveBtn").onclick = async () => {
+  const r = await postForm("/cgi-bin/sshkeys", {action:"set", keys:$("sshKeys").value, password:$("sshPass").value});
+  $("sshPass").value = "";
+  if (r.ok) renderSsh(r);
+  $("sshLog").textContent = r.ok ? ("Saved " + r.count + (r.count === 1 ? " key." : " keys.")) :
+    ("Error: " + ({invalid_password:"wrong admin password", invalid_key:"a line is not a valid public key",
+                   too_many_keys:"at most 16 keys"}[r.error] || r.error || "save_failed"));
+};
+$("sshGenBtn").onclick = async () => {
+  const r = await postForm("/cgi-bin/sshkeys", {action:"generate", password:$("sshPass").value});
+  $("sshPass").value = "";
+  if (!r.ok) {
+    $("sshLog").textContent = "Error: " + ({invalid_password:"wrong admin password", too_many_keys:"at most 16 keys",
+      keygen_failed:"key generation failed"}[r.error] || r.error || "generate_failed");
+    return;
+  }
+  renderSsh(r);
+  $("sshPriv").value = r.private_key;
+  $("sshPrivBox").style.display = "";
+  $("sshLog").textContent = "Key pair generated; the public key is now authorized. Save the private key now: it is not kept on the speaker.\n" +
+    "Windows: save as %USERPROFILE%\\.ssh\\zp100_ed25519, then: ssh -i ~/.ssh/zp100_ed25519 root@" + location.hostname + "\n" +
+    "Linux/macOS: chmod 600 the file first.";
+};
+$("sshDlBtn").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("sshPriv").value], {type:"application/octet-stream"}));
+  a.download = "zp100_ed25519";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("sshCopyBtn").onclick = () => {
+  $("sshPriv").select();
+  (navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText($("sshPriv").value) : Promise.reject())
+    .then(() => $("sshLog").textContent = "Private key copied.")
+    .catch(() => { document.execCommand("copy"); $("sshLog").textContent = "Private key copied."; });
+};
+$("sshHideBtn").onclick = () => {
+  $("sshPriv").value = "";
+  $("sshPrivBox").style.display = "none";
+  $("sshLog").textContent = "Private key cleared from the page.";
+};
+$("apiDetailsBtn").onclick = () => $("apiModal").classList.add("open");
+$("apiModalClose").onclick = () => $("apiModal").classList.remove("open");
+$("apiModal").onclick = e => { if (e.target === $("apiModal")) $("apiModal").classList.remove("open"); };
+$("wifiEnable").onchange = async () => {
+  const enable = $("wifiEnable").checked;
+  await postForm("/cgi-bin/wifi", {action: enable ? "enable" : "disable"});
+  refreshWifi();
+};
+$("scanBtn").onclick = async () => {
+  $("wifiList").textContent = "Scanning...";
+  const r = await postForm("/cgi-bin/wifi", {action:"scan"});
+  if (!r.ok) { $("wifiList").textContent = "Scan failed: " + (r.error || "unknown"); return; }
+  /* An ath5k scan takes a few seconds: pick the results up as they arrive (refreshWifi fills the list). */
+  [1500, 4000, 8000].forEach(ms => setTimeout(async () => {
+    await refreshWifi();
+    if (ms === 8000 && $("wifiList").textContent === "Scanning...") $("wifiList").textContent = "No networks found.";
+  }, ms));
+};
+$("wifiSaveBtn").onclick = async () => {
+  const ssid = chosenSsid();
+  if (!ssid) { $("wifiList").textContent = "Pick a network, or choose Other and type its name."; return; }
+  const r = await postForm("/cgi-bin/wifi", {action:"connect", ssid, psk:$("pskIn").value});
+  $("wifiList").textContent = JSON.stringify(r);
+  setTimeout(refreshWifi, 2000);
+};
+$("pwSaveBtn").onclick = async () => {
+  const current = $("pwCurrent").value;
+  const next = $("pwNew").value;
+  const confirm = $("pwConfirm").value;
+  if (!current || !next || !confirm) {
+    $("pwLog").textContent = "Enter the current password and the new password twice.";
+    return;
+  }
+  if (next !== confirm) {
+    $("pwLog").textContent = "New password and confirmation do not match.";
+    return;
+  }
+  const r = await postForm("/cgi-bin/passwd", {current, new: next, confirm});
+  if (r.ok) {
+    $("pwCurrent").value = "";
+    $("pwNew").value = "";
+    $("pwConfirm").value = "";
+    $("pwLog").textContent = "Admin password changed.";
+    return;
+  }
+  const msg = {
+    invalid_current_password: "Current password is wrong.",
+    password_mismatch: "New password and confirmation do not match.",
+    invalid_password: "Use 4-64 characters.",
+    password_unchanged: "Choose a different password."
+  };
+  $("pwLog").textContent = msg[r.error] || ("Error: " + (r.error || "save_failed"));
+};
+refreshStatus(); refreshName(); refreshSendspin(); refreshWifi(); refreshApiKey(); refreshSsh(); refreshDsp(); refreshReceivers(); refreshPrio(); refreshApps();
+/* Each CGI costs the SH-4 up to a second, and playback already keeps it busy: refresh every 15 s
+   while something plays, every 5 s when idle, one request after another, never while hidden. */
+const REFRESH_PLAYING_MS = 15000, REFRESH_IDLE_MS = 5000;
+let pollBusy = false, pollTimer = 0;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollAll, speakerPlaying ? REFRESH_PLAYING_MS : REFRESH_IDLE_MS);
+}
+async function pollAll() {
+  if (pollBusy) return;
+  if (document.hidden) { schedulePoll(); return; }
+  pollBusy = true;
+  try {
+    await refreshStatus();
+    await refreshSendspin();
+    await refreshReceivers();
+  } finally { pollBusy = false; schedulePoll(); }
+}
+schedulePoll();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollAll(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+config BR2_PACKAGE_ZP100_DSP
+	bool "zp100-dsp"
+	depends on BR2_LINUX_KERNEL
+	help
+	  Kernel driver for the Sonos ZP100 TI TMS320VC5402 DSP
+	  (/dev/dsp_dev), a reimplementation of the stock audiodev.o
+	  playback path. The DSP code itself is not included: extract it
+	  from the unit's own firmware with tools/zp100-dsp-extract.py and
+	  copy it to /jffs/firmware/zp100-dsp.bin.
+
+comment "zp100-dsp needs a Linux kernel to be built"
+	depends on !BR2_LINUX_KERNEL

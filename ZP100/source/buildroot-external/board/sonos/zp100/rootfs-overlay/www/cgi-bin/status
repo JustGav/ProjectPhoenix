@@ -1,0 +1,56 @@
+#!/bin/sh
+# /www/cgi-bin/status - BusyBox httpd CGI returning ZP100 hardware & system status JSON
+ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"
+[ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && ZP100D="${PP_APPS_DIR:-/apps}/bin/zp100d"
+ZP_SOCK="${ZP100D_SOCK:-/var/run/zp100d.sock}"
+
+printf 'Status: 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+
+hw=$("$ZP100D" --sock "$ZP_SOCK" --ctl status 2>/dev/null)
+[ -n "$hw" ] || hw='{"ok":false,"error":"zp100d_unreachable"}'
+
+host=$(hostname 2>/dev/null | tr -dc 'a-zA-Z0-9._-')
+up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | tr -dc '0-9.')
+mem_free=$(awk '/MemAvailable:/{print $2; found=1} END{if(!found) print 0}' /proc/meminfo 2>/dev/null)
+mem_tot=$(awk '/MemTotal:/{print $2; found=1} END{if(!found) print 0}' /proc/meminfo 2>/dev/null)
+jffs=false
+grep -q ' /jffs jffs2 ' /proc/mounts 2>/dev/null && jffs=true
+
+iface_ipv4() {
+	iface="$1"
+	[ -d "/sys/class/net/$iface" ] || return 0
+	if command -v ip >/dev/null 2>&1; then
+		ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n 1
+	else
+		ifconfig "$iface" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p; s/.*inet \([0-9.]*\) .*/\1/p' | head -n 1
+	fi
+}
+
+valid_ip() {
+	case "$1" in
+		''|0.0.0.0|127.*) return 1 ;;
+	esac
+	printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+# Audio path hardware (TI DSP driver, control device, DSP firmware) as the kernel exposes it.
+dsp_dev=false; audioctl=false; dsp_fw=false; dsp_state=off; dsp_irq=none
+DSP_PROC_FILE="${DSP_PROC:-/proc/driver/audio/dsp}"
+[ -e "${DSP_DEV:-/dev/dsp_dev}" ] && dsp_dev=true
+[ -e "${AUDIOCTL_DEV:-/dev/audioctl}" ] && audioctl=true
+if [ -r "$DSP_PROC_FILE" ]; then
+	grep -q '^fw=loaded' "$DSP_PROC_FILE" && dsp_fw=true
+	dsp_state=$(sed -n 's/^state=\([a-z_]*\)$/\1/p' "$DSP_PROC_FILE")
+	dsp_irq=$(sed -n 's/^irq_mode=\([a-z_]*\)$/\1/p' "$DSP_PROC_FILE")
+fi
+
+eth_ip=$(iface_ipv4 eth0)
+wifi_ip=$(iface_ipv4 wlan0)
+eth_connected=false
+wifi_connected=false
+valid_ip "$eth_ip" && eth_connected=true
+valid_ip "$wifi_ip" && wifi_connected=true
+
+printf '{"ok":true,"hostname":"%s","uptime_s":%s,"mem_total_kb":%s,"mem_avail_kb":%s,"jffs":%s,"eth_ip":"%s","wifi_ip":"%s","eth_connected":%s,"wifi_connected":%s,"audio_hw":{"dsp_dev":%s,"audioctl":%s,"dsp_fw":%s,"dsp_state":"%s","dsp_irq":"%s"},"audio":%s}\n' \
+	"${host:-sonos-zp100}" "${up:-0}" "${mem_tot:-0}" "${mem_free:-0}" "$jffs" \
+	"$eth_ip" "$wifi_ip" "$eth_connected" "$wifi_connected" "$dsp_dev" "$audioctl" "$dsp_fw" "${dsp_state:-off}" "${dsp_irq:-none}" "$hw"

@@ -1,0 +1,40 @@
+#!/bin/sh
+# /etc/init.d/S50zp100d - Start/stop ZP100 hardware & audio control daemon
+
+DAEMON="${ZP100D_BIN:-/usr/sbin/zp100d}"
+# An app uploaded on the dashboard (/apps/bin, see pp-app) replaces the factory copy.
+[ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && DAEMON="${PP_APPS_DIR:-/apps}/bin/zp100d"
+PIDFILE=/var/run/zp100d.pid
+SOCK=/var/run/zp100d.sock
+M16_DEV="${ZP100_M16_DEV:-/dev/ttyS0}"
+
+# Allow QEMU/bootloader override via kernel cmdline: zp100.m16=tcp://10.0.2.100:1616
+if [ -r /proc/cmdline ]; then
+	for tok in $(cat /proc/cmdline); do
+		case "$tok" in
+			zp100.m16=*) M16_DEV="${tok#zp100.m16=}" ;;
+		esac
+	done
+fi
+
+start() {
+	printf "Starting zp100d: "
+	mkdir -p /var/run
+	start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- \
+		--m16 "$M16_DEV" --sock "$SOCK"
+	[ $? -eq 0 ] && echo "OK" || echo "FAIL"
+}
+
+stop() {
+	printf "Stopping zp100d: "
+	start-stop-daemon -K -p "$PIDFILE" -q
+	rm -f "$PIDFILE" "$SOCK"
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

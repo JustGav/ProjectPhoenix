@@ -1,0 +1,82 @@
+zp100: drive the M16/R8 select lines on the M16 SCIF
+
+The ZP100 front-panel MCUs (M16 and R8) share the SCIF at 0xffe80000.
+Recovered from stock audiodev.o (audioctl_scif_startx/stoptx): the host
+drives RTS# low to request a transfer and drives CTS# as an output to
+select the target (high = M16, low = R8); idle is RTS# high, CTS# input.
+Map TIOCM_RTS to the request and TIOCM_DTR to the M16 select so zp100d
+can speak the stock protocol from userspace over ttySC1.
+
+--- a/drivers/tty/serial/sh-sci.c	2026-12-22 20:27:51.355944152 +0000
++++ b/drivers/tty/serial/sh-sci.c	2026-12-22 20:27:51.358355935 +0000
+@@ -763,6 +768,43 @@
+ #endif /* CONFIG_CONSOLE_POLL || CONFIG_SERIAL_SH_SCI_CONSOLE ||
+ 	  CONFIG_SERIAL_SH_SCI_EARLYCON */
+ 
++#ifdef CONFIG_ZP100_HARDWARE
++/*
++ * ZP100: the front-panel M16 and R8 MCUs share the SCIF at 0xffe80000.
++ * Stock Sonos audiodev.o requests a transfer by driving RTS# low and
++ * drives CTS# as an output to pick the target (high = M16, low = R8).
++ * Idle is RTS# high with CTS# back to an input. Map TIOCM_RTS to the
++ * request and TIOCM_DTR to the M16 select.
++ *
++ * Callers hold the port lock with IRQs off. The NAND driver changes
++ * ALE (bits 2-3 of this register) with IRQs off too, so on this
++ * uniprocessor the two read-modify-writes cannot interleave.
++ */
++#define ZP100_M16_SCIF_BASE	0xffe80000
++
++static bool zp100_m16_port(struct uart_port *port)
++{
++	return port->mapbase == ZP100_M16_SCIF_BASE &&
++	       sci_getreg(port, SCSPTR)->size;
++}
++
++static void zp100_m16_set_pins(struct uart_port *port, unsigned int mctrl)
++{
++	u16 sp = serial_port_in(port, SCSPTR);
++
++	sp &= ~(SCSPTR_RTSDT | SCSPTR_CTSIO | SCSPTR_CTSDT);
++	sp |= SCSPTR_RTSIO;
++	if (mctrl & TIOCM_RTS) {
++		sp |= SCSPTR_CTSIO;
++		if (mctrl & TIOCM_DTR)
++			sp |= SCSPTR_CTSDT;
++	} else {
++		sp |= SCSPTR_RTSDT;
++	}
++	serial_port_out(port, SCSPTR, sp);
++}
++#endif
++
+ static void sci_init_pins(struct uart_port *port, unsigned int cflag)
+ {
+ 	struct sci_port *s = to_sci_port(port);
+@@ -801,6 +843,13 @@
+ 	} else if (sci_getreg(port, SCSPTR)->size) {
+ 		u16 status = serial_port_in(port, SCSPTR);
+ 
++#ifdef CONFIG_ZP100_HARDWARE
++		if (zp100_m16_port(port)) {
++			serial_port_out(port, SCSPTR, status & ~SCSPTR_SCKIO);
++			zp100_m16_set_pins(port, port->mctrl);
++			return;
++		}
++#endif
+ 		/* RTS# is always output; and active low, unless autorts */
+ 		status |= SCSPTR_RTSIO;
+ 		if (!(port->mctrl & TIOCM_RTS))
+@@ -2167,6 +2216,12 @@
+ 
+ 	mctrl_gpio_set(s->gpios, mctrl);
+ 
++#ifdef CONFIG_ZP100_HARDWARE
++	if (zp100_m16_port(port)) {
++		zp100_m16_set_pins(port, mctrl);
++		return;
++	}
++#endif
+ 	if (!s->has_rtscts)
+ 		return;
+ 

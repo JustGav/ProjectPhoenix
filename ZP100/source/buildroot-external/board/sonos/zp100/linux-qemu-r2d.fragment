@@ -1,0 +1,17 @@
+# Emulator-only Linux 6.6 LTS fragment for QEMU qemu-system-sh4 -M r2d
+# Enables CF IDE rootfs (pata_platform + ext2), SM501 shared-IRQ UART (ttyS0 for mock-m16.py),
+# RTL8139D fallback (8139too), and 32 MB NAND simulator (nandsim.ko).
+CONFIG_MFD_SM501=y
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_8250_EXTENDED=y
+CONFIG_SERIAL_8250_SHARE_IRQ=y
+# CONFIG_SERIAL_8250_PCI is not set
+CONFIG_8139TOO=y
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_ATA=y
+CONFIG_PATA_PLATFORM=y
+CONFIG_EXT2_FS=y
+# CONFIG_EXT4_FS is not set
+CONFIG_MTD_NAND_NANDSIM=m

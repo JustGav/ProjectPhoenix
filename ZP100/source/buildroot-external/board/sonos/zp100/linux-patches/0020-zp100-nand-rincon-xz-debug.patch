@@ -1,0 +1,64 @@
+Read the full root inode metadata block and try the kernel xz decoder on it.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c	2026-12-22 16:57:50.414323236 +0000
++++ b/drivers/mtd/nand/raw/nand_rincon.c	2026-12-22 16:57:50.426397298 +0000
+@@ -29,6 +29,7 @@
+ #include <linux/mtd/rawnand.h>
+ #include <linux/root_dev.h>
+ #include <linux/slab.h>
++#include <linux/xz.h>
+ #include <linux/string.h>
+ #include <linux/sysfs.h>
+ #include <asm/unaligned.h>
+@@ -640,17 +641,47 @@
+ 			(u32)rn->root_mtd.size);
+ 		{
+ 			u8 sample[16];
++			u8 *blk;
++			u8 *out;
+ 			size_t got = 0;
+ 			int rr;
++			unsigned sum = 0, i;
++			struct xz_dec *xz;
++			struct xz_buf b;
++			enum xz_ret xr;
+ 
+ 			rr = rincon_root_read(&rn->root_mtd, 0, sizeof(sample),
+ 					      &got, sample);
+ 			pr_info("nand_rincon: root sample 0 ret %d got %u %16ph\n",
+ 				rr, (u32)got, sample);
+-			rr = rincon_root_read(&rn->root_mtd, 0x3e22a7,
+-					      sizeof(sample), &got, sample);
+-			pr_info("nand_rincon: root sample meta ret %d got %u %16ph\n",
+-				rr, (u32)got, sample);
++			blk = kmalloc(818, GFP_KERNEL);
++			out = kmalloc(8192, GFP_KERNEL);
++			if (!blk || !out) {
++				pr_info("nand_rincon: root meta alloc failed\n");
++			} else {
++				rr = rincon_root_read(&rn->root_mtd, 0x3e22a7, 818,
++						      &got, blk);
++				for (i = 0; i < got; i++)
++					sum += blk[i];
++				pr_info("nand_rincon: root meta read ret %d got %u sum %u %16ph\n",
++					rr, (u32)got, sum, blk);
++				xz = xz_dec_init(XZ_PREALLOC, 65536);
++				if (!xz) {
++					pr_info("nand_rincon: xz init failed\n");
++				} else {
++					memset(&b, 0, sizeof(b));
++					b.in = blk + 2;
++					b.in_size = 816;
++					b.out = out;
++					b.out_size = 8192;
++					xr = xz_dec_run(xz, &b);
++					pr_info("nand_rincon: xz ret %d in %u out %u\n",
++						(int)xr, (u32)b.in_pos, (u32)b.out_pos);
++					xz_dec_end(xz);
++				}
++			}
++			kfree(blk);
++			kfree(out);
+ 		}
+ 		return 0;
+ 	}

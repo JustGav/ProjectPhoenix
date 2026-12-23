@@ -1,0 +1,118 @@
+#!/bin/sh
+# /www/cgi-bin/priority - BusyBox httpd CGI for source priority
+CONF="${PRIORITY_CONF:-/jffs/pp-settings/priority.conf}"
+DEFAULT_ORDER="sendspin,airplay,cast,sonos,linein"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 1024 ] && n=1024
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+urldecode() {
+	awk -v s="$1" 'BEGIN {
+		for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = sprintf("%c", i)
+		gsub(/\+/, " ", s)
+		out = ""
+		while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			out = out substr(s, 1, RSTART - 1) hex[tolower(substr(s, RSTART + 1, 2))]
+			s = substr(s, RSTART + 3)
+		}
+		printf "%s", out s
+	}'
+}
+
+form_val() {
+	raw=$(printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+# Same five-name unique permutation as priority_parse.
+valid_order() {
+	a=""
+	b=""
+	c=""
+	d=""
+	e=""
+	rest=""
+	IFS=, read -r a b c d e rest <<EOF
+$1
+EOF
+	[ -z "$rest" ] || return 1
+	[ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] && [ -n "$e" ] || return 1
+	# Reconstruct so a trailing comma or extra empty field is rejected.
+	[ "$1" = "$a,$b,$c,$d,$e" ] || return 1
+	case "$a" in sendspin|airplay|cast|sonos|linein) ;; *) return 1 ;; esac
+	case "$b" in sendspin|airplay|cast|sonos|linein) ;; *) return 1 ;; esac
+	case "$c" in sendspin|airplay|cast|sonos|linein) ;; *) return 1 ;; esac
+	case "$d" in sendspin|airplay|cast|sonos|linein) ;; *) return 1 ;; esac
+	case "$e" in sendspin|airplay|cast|sonos|linein) ;; *) return 1 ;; esac
+	[ "$a" != "$b" ] && [ "$a" != "$c" ] && [ "$a" != "$d" ] && [ "$a" != "$e" ] &&
+	[ "$b" != "$c" ] && [ "$b" != "$d" ] && [ "$b" != "$e" ] &&
+	[ "$c" != "$d" ] && [ "$c" != "$e" ] &&
+	[ "$d" != "$e" ]
+}
+
+order="$DEFAULT_ORDER"
+
+load_conf() {
+	order="$DEFAULT_ORDER"
+	[ -r "$CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|\#*) continue ;;
+			order=*) order=${line#order=} ;;
+		esac
+	done < "$CONF"
+	valid_order "$order" || order="$DEFAULT_ORDER"
+}
+
+emit_status() {
+	load_conf
+	IFS=, read -r a b c d e <<EOF
+$order
+EOF
+	hdr "200 OK"
+	printf '{"ok":true,"order":["%s","%s","%s","%s","%s"]}\n' "$a" "$b" "$c" "$d" "$e"
+}
+
+save_order() {
+	mkdir -p "$(dirname "$CONF")"
+	tmp="${CONF}.tmp"
+	{
+		echo "# Project Phoenix source priority. Written by /cgi-bin/priority."
+		echo "order=$1"
+	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
+	mv "$tmp" "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	emit_status
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	read_form
+	order_in=$(form_val order)
+	valid_order "$order_in" || fail "400 Bad Request" "invalid_order"
+	save_order "$order_in"
+	emit_status
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

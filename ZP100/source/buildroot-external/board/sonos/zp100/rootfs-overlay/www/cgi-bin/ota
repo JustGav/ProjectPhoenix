@@ -1,0 +1,137 @@
+#!/bin/sh
+# /www/cgi-bin/ota - BusyBox httpd CGI handler for ZP100 A/B inactive-slot OTA
+# DRAFT (fw-eng, cos-sonos-ota-ab-1, 2026-12-19). NOT YET RUN on target or in QEMU.
+# Design: snippets/20261219-fw-eng-zp100-ota-ab-design.md ; flash rules: flash-eng spec section 9.
+#
+# Routes (BusyBox httpd sets PATH_INFO for /cgi-bin/ota/<action> - NOT YET RUN check):
+#   GET  /cgi-bin/ota            -> JSON status + fresh confirm token
+#   POST /cgi-bin/ota/upload     -> raw application/octet-stream bundle on stdin -> zp100-ota flash -
+#   POST /cgi-bin/ota/commit|swap|rollback|reboot   (form body: token=<t>[&reboot=1])
+#
+# Guards: HTTP Basic Auth by /etc/httpd.conf (/cgi-bin:<user>:<hash>); Origin/Referer must match Host;
+# single-use confirm token issued by GET. All flash logic lives in zp100-ota (locking, detection,
+# backup gate, generation rules, commit ordering). This script never touches MTD directly.
+#
+# ---------------------------------------------------------------------------
+# zp100-ota CLI interface spec (implemented separately; static musl C)
+#   zp100-ota [--json] [--layout FILE] status
+#   zp100-ota [--json] flash (-|FILE) [--no-commit] [--dry-run]
+#   zp100-ota [--json] verify (0|1|active|inactive)
+#   zp100-ota [--json] commit
+#   zp100-ota [--json] swap [--reboot]
+#   zp100-ota [--json] rollback [--reboot]
+#   zp100-ota reboot
+#   exit: 0 ok, 2 usage, 3 detection mismatch, 4 bundle invalid, 5 too large for slot,
+#         6 generation limit 0xFFFF, 7 backup gate, 8 bad-block condition, 9 flash I/O error,
+#         10 read-back verify failed, 11 locked, 12 target slot invalid
+#   Rules: writes only the inactive section; ROOT (+ its partition-last page) first, then KERNEL
+#   holding back KERNEL's partition-last page as the single commit point; G_next =
+#   max(valid gens)+1, refuse at 0xFFFF; never marks blocks bad; MTD_OPS_RAW OOB.
+# ---------------------------------------------------------------------------
+
+OTA="${OTA_BIN:-/usr/sbin/zp100-ota}"
+RUNDIR="${OTA_RUNDIR:-/var/run}"
+TOKEN_FILE="$RUNDIR/zp100-ota.token"
+PROGRESS="$RUNDIR/zp100-ota.progress"
+MAX_BUNDLE=16777216   # hard ceiling 16 MiB; zp100-ota enforces real per-slot limits from the layout
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+reason() {
+	case "$1" in
+	0) echo ok ;; 2) echo usage ;; 3) echo detection_mismatch ;; 4) echo bundle_invalid ;;
+	5) echo too_large_for_slot ;; 6) echo generation_limit ;; 7) echo backup_gate ;;
+	8) echo bad_block_condition ;; 9) echo flash_io_error ;; 10) echo readback_verify_failed ;;
+	11) echo locked ;; 12) echo target_slot_invalid ;; *) echo unknown ;;
+	esac
+}
+
+new_token() {
+	# od is POSIX/BusyBox; hexdump may be absent
+	t=$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n')
+	[ -n "$t" ] || return 1
+	umask 077
+	printf '%s\n' "$t" > "$TOKEN_FILE"
+	printf '%s' "$t"
+}
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] || return 1
+	host=$(printf '%s' "$src" | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*$##')
+	[ -n "$HTTP_HOST" ] && [ "$host" = "$HTTP_HOST" ]
+}
+
+# Read up to 512 bytes of form body (token=..., reboot=1). Never used for uploads.
+read_form() {
+	n="${CONTENT_LENGTH:-0}"
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	[ "$n" -gt 512 ] && n=512
+	FORM=""
+	[ "$n" -gt 0 ] && FORM=$(dd bs=1 count="$n" 2>/dev/null)
+}
+
+form_val() { printf '%s' "$FORM" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+
+check_token() {
+	want=$(cat "$TOKEN_FILE" 2>/dev/null)
+	got=$(form_val token)
+	rm -f "$TOKEN_FILE"
+	[ -n "$want" ] && [ "$got" = "$want" ]
+}
+
+action="${PATH_INFO#/}"
+[ -z "$action" ] && action=status
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	[ "$action" = status ] || fail "404 Not Found" "unknown_route"
+	tok=$(new_token) || fail "500 Internal Server Error" "token_failed"
+	st=$("$OTA" ${OTA_EXTRA_ARGS:-} --json status 2>/dev/null); rc=$?
+	hdr "200 OK"
+	printf '{"ok":%s,"status":%s,"progress":"%s","token":"%s"}\n' \
+		"$([ $rc -eq 0 ] && echo true || echo false)" "${st:-null}" \
+		"$(tr -dc 'a-zA-Z0-9 ._=-' 2>/dev/null < "$PROGRESS")" "$tok"
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	case "$action" in
+	upload)
+		[ "${CONTENT_TYPE%%;*}" = "application/octet-stream" ] || fail "415 Unsupported Media Type" "expected_octet_stream"
+		case "${CONTENT_LENGTH:-}" in ''|*[!0-9]*) fail "411 Length Required" "content_length_required" ;; esac
+		[ "$CONTENT_LENGTH" -le "$MAX_BUNDLE" ] || fail "413 Payload Too Large" "bundle_too_large"
+		# token passed as query: /cgi-bin/ota/upload?token=...
+		FORM=$(printf '%s' "${QUERY_STRING:-}" | tr -c 'a-zA-Z0-9=&' '_')
+		check_token || fail "403 Forbidden" "bad_token"
+		# Stream stdin straight into zp100-ota; no temp file, no RAM buffering of the bundle.
+		out=$("$OTA" ${OTA_EXTRA_ARGS:-} --json flash - 2>/dev/null); rc=$?
+		hdr "200 OK"
+		printf '{"ok":%s,"rc":%s,"reason":"%s","result":%s}\n' \
+			"$([ $rc -eq 0 ] && echo true || echo false)" "$rc" "$(reason $rc)" "${out:-null}"
+		;;
+	commit|swap|rollback|reboot)
+		read_form
+		check_token || fail "403 Forbidden" "bad_token"
+		if [ "$action" = reboot ]; then
+			hdr "200 OK"; printf '{"ok":true,"action":"reboot"}\n'
+			( sleep 1; "$OTA" reboot ) >/dev/null 2>&1 &
+			exit 0
+		fi
+		if [ "$(form_val reboot)" = 1 ] && [ "$action" != commit ]; then
+			out=$("$OTA" --json "$action" --reboot 2>/dev/null); rc=$?
+		else
+			out=$("$OTA" --json "$action" 2>/dev/null); rc=$?
+		fi
+		hdr "200 OK"
+		printf '{"ok":%s,"rc":%s,"reason":"%s","result":%s}\n' \
+			"$([ $rc -eq 0 ] && echo true || echo false)" "$rc" "$(reason $rc)" "${out:-null}"
+		;;
+	*) fail "404 Not Found" "unknown_route" ;;
+	esac
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac
+exit 0
