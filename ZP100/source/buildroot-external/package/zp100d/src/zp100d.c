@@ -93,6 +93,9 @@
 #define RC_M16_THERMAL    10
 #define RC_M16_AMP_MUTE   12
 #define RC_M16_CODEC_MUTE 16
+/* CS42416 DAC volume, 3 bytes [channel][attenuation hi][lo] in 0.5 dB steps;
+ * channels 0-2 are DAC registers 0x0F-0x11 (bench, 2026-12-23). */
+#define RC_M16_CODEC_VOL 18
 #define RC_M16_STATUS     27
 #define RC_M16_AMP_PWR    28
 #define RC_M16_VERSION    29
@@ -483,6 +486,14 @@ static void rc_push_mute_and_amp(int fd, zp100_state_t *s, bool eff_mute)
 		uint32_t cm = eff_mute ? 1 : ((ch == 2 && !s->sub_enabled) ? 1 : 0);
 		/* audioctl_codec_mute: data = (channel << 8) | mute, MSB first */
 		rc_cmd(fd, s, RC_TGT_M16, RC_M16_CODEC_MUTE, (ch << 8) | cm, 2, NULL);
+		/*
+		 * The M16 powers up with these DAC channels at -40 dB (0x50) and only
+		 * the host raises them, so without this the speaker is 40 dB quiet at
+		 * any volume. Volume itself is done in the DSP (command 22); the DAC
+		 * stays at 0 dB. Sent with every amp/mute push, which also runs when
+		 * the M16 link comes back, so an M16 reset cannot leave it at -40 dB.
+		 */
+		rc_cmd(fd, s, RC_TGT_M16, RC_M16_CODEC_VOL, ch << 16, 3, NULL);
 	}
 }
 
@@ -812,11 +823,8 @@ static void m16_push_volume(int m16_fd, zp100_state_t *s)
 {
 	(void)dsp_push_volume(s);
 	if (m16_fd < 0) return;
-	/*
-	 * Real hardware: CS42416 volume (ioctl/cmd 18) takes 3 bytes whose
-	 * layout is not recovered yet. Players scale samples in software, so
-	 * keep volume as daemon state until the codec path is bench-verified.
-	 */
+	/* Real hardware: volume is the DSP's job; rc_push_mute_and_amp() holds the
+	 * CS42416 DAC at 0 dB. */
 	if (g_proto == M16_PROTO_RINCON) return;
 	uint8_t cv = vol_to_codec(s->volume);
 	for (uint8_t ch = 0; ch < 3; ch++) {

@@ -4,6 +4,13 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 A new image needs a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the dashboard's **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.23-1723
+
+**Fixes a speaker that is far too quiet.** Update the `zp100d` app from the dashboard's **Apps** card, or install this image. Only `zp100d` changed.
+
+- The ZP100's Cirrus DAC starts with its outputs turned down by 40 dB, and only the host turns them back up. Earlier releases never did, so every player was 40 dB quiet at any volume. `zp100d` now sets the DAC to 0 dB at start-up and after every standby, and does the volume in the DSP as before.
+- **Turn the volume down before you play anything after updating.** The same volume setting is now about 40 dB louder than before.
+
 ## 2026.12.23-1659
 
 Dashboard only. The kernel, the apps and install0 are the same as in 1536.
