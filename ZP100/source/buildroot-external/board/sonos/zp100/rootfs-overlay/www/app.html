@@ -27,11 +27,15 @@ h2.cardhead{display:flex;justify-content:space-between;align-items:center;gap:8p
 label{display:block;margin:8px 0 4px;color:var(--muted);font-size:12px}
 .card{background:var(--card);border-radius:10px;padding:14px;border:1px solid var(--border)}
 .row{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px}
+[hidden]{display:none!important}
 .badge{padding:2px 8px;border-radius:99px;font-size:12px;background:var(--badge)}
 .ok{background:var(--ok-bg);color:var(--ok-fg)}.err{background:var(--err-bg);color:var(--err-fg)}
 .badge.run{background:#14532d;color:#86efac}
 .prow{padding:4px 8px;margin:4px 0;background:var(--badge);border-radius:6px}.pctl{display:flex;align-items:center;gap:6px}.pctl button{padding:2px 8px}.rank{display:inline-block;min-width:1.4em}
 .kv{font-variant-numeric:tabular-nums}
+.paircode{font-size:32px;font-weight:700;letter-spacing:4px;font-variant-numeric:tabular-nums;margin:6px 0}
+#ssPair{padding:6px 0 10px}
+#ssPair .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
 .card pre{white-space:pre-wrap;word-break:break-word}#spkLog:empty,#repoLog:empty{display:none}
 .badge.new{background:#14532d;color:#86efac}
 button{background:var(--btn);color:var(--btn-fg);border:0;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:600}
@@ -72,7 +76,13 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <div class="row prow" data-k="linein"><span><b class="rank"></b>Line In</span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button></span></div>
     </div>
     <div class="row"><span>SendSpin: allow unpaired servers</span><label class="switch" title="Let any SendSpin server on the network play"><input id="ssUnpaired" type="checkbox"><span></span></label></div>
-    <div class="row"><span>SendSpin: allow pairing <span id="ssCode" class="badge kv" style="display:none"></span></span><label class="switch" title="Let a server pair with the pairing code"><input id="ssPairing" type="checkbox"><span></span></label></div>
+    <div class="row"><span>SendSpin: allow pairing</span><label class="switch" title="Let a server pair: each attempt shows a new code here"><input id="ssPairing" type="checkbox"><span></span></label></div>
+    <div id="ssPair" style="display:none">
+      <div id="ssPairMsg"></div>
+      <div id="ssCode" class="paircode" style="display:none"></div>
+      <div id="ssPaired" class="kv"></div>
+      <div class="btns"><button id="ssNewCode" class="sec" type="button" title="End this attempt; the server's next attempt gets a new code">New code</button><button id="ssForget" class="sec" type="button">Forget paired servers</button></div>
+    </div>
     <pre id="rxLog">Turn a player on to make the speaker visible to its apps.</pre>
   </section>
 
@@ -200,8 +210,17 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
   <section class="card">
     <h2 class="cardhead"><span>Apps</span><span id="appsState" class="badge">--</span></h2>
     <div class="row"><span id="appsRelease" class="kv"></span><button id="appsCheckBtn" class="sec" type="button">Check for Updates</button></div>
+    <div class="row"><span>Update apps automatically at startup</span><label class="switch" title="At startup, install apps the repository has from a newer firmware release"><input id="appsAuto" type="checkbox"><span></span></label></div>
     <div id="appRows"></div>
     <pre id="appsLog">Check for updates from the repository set in Status, or upload a replacement SH-4 build of one app. The app is stopped, replaced and started again; if it does not keep running, the previous version is put back.</pre>
+  </section>
+
+  <section class="card">
+    <h2 class="cardhead"><span>Firmware</span><span id="fwState" class="badge">--</span></h2>
+    <div class="row"><span id="fwRunning" class="kv"></span><button id="fwCheckBtn" class="sec" type="button">Check for Updates</button></div>
+    <div class="row"><span id="fwOther" class="kv"></span><button id="fwRollbackBtn" class="sec" type="button" hidden>Boot Previous</button></div>
+    <div class="row" id="fwInstallRow" hidden><span id="fwAvail" class="kv"></span><button id="fwInstallBtn" type="button">Install &amp; Reboot</button></div>
+    <pre id="fwLog">The whole firmware (kernel and system) updates from the repository set in Status. It is written to the other half of the flash while the speaker keeps playing, then the speaker reboots into it. If it does not start properly three times in a row, the speaker goes back to the previous firmware on its own.</pre>
   </section>
 </div>
 <div id="apiModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="apiModalTitle">
@@ -468,14 +487,53 @@ async function refreshSendspin() {
     if (document.activeElement !== $("ssEnable")) $("ssEnable").checked = !!d.enabled;
     if (document.activeElement !== $("ssUnpaired")) $("ssUnpaired").checked = !!d.unpaired;
     if (document.activeElement !== $("ssPairing")) $("ssPairing").checked = !!d.pairing;
-    const code = d.pairing && d.pairing_code ? d.pairing_code : "";
-    $("ssCode").textContent = code ? ("Code " + code.slice(0, 4) + " " + code.slice(4)) : "";
-    $("ssCode").style.display = code ? "" : "none";
+    renderPairing(d);
   } catch (e) {
     $("ssState").textContent = "SendSpin Unavailable";
     $("ssState").className = "badge err";
     $("sendspinState").textContent = "Unavailable"; $("sendspinState").className = "badge err";
   }
+}
+const PAIR_FAIL = {
+  wrong_code: "The code entered did not match. Try again: the next attempt shows a new code.",
+  timeout: "The pairing attempt timed out.",
+  cancelled: "The pairing attempt was cancelled.",
+  busy: "Another server was already pairing.",
+  method_not_supported: "The server could not use this speaker's pairing code.",
+  error: "The pairing attempt failed."
+};
+let pairFast = false;
+function renderPairing(d) {
+  const st = d.pairing_state || "off", code = d.pairing ? (d.pairing_code || "") : "";
+  const server = d.server_name || "the server";
+  let msg = "";
+  if (!d.running) msg = d.pairing ? "Pairing starts when SendSpin is running." : "";
+  else if (st === "code") msg = "Enter this code in " + server + " to pair:";
+  else if (st === "pairing") msg = (d.server_name || "A server") + " started pairing...";
+  else if (st === "paired") msg = "Paired with " + server + ".";
+  else if (st === "failed") msg = PAIR_FAIL[d.pairing_reason] || PAIR_FAIL.error;
+  else if (st === "waiting") msg = "Waiting for a server. In Music Assistant, open this speaker's settings and start pairing.";
+  if (d.running && st !== "code" && st !== "pairing") {
+    if (d.session === "paired") msg += (msg ? " " : "") + "Connected to " + server + ", paired.";
+    else if (d.session === "unpaired") msg += (msg ? " " : "") + "Connected to " + server + " without pairing.";
+  }
+  $("ssPairMsg").textContent = msg;
+  $("ssCode").textContent = code.length === 6 ? code.slice(0, 3) + " " + code.slice(3) : code;
+  $("ssCode").style.display = code ? "" : "none";
+  const n = d.paired_count || 0;
+  $("ssPaired").textContent = n ? ("Paired servers stored: " + n + (d.paired_name ? " (last: " + d.paired_name + ")" : "")) : "No paired servers stored.";
+  $("ssNewCode").style.display = d.pairing && d.running ? "" : "none";
+  $("ssForget").disabled = !n;
+  $("ssPair").style.display = (d.pairing || n) ? "" : "none";
+  /* While an attempt can show a code, check every 2 s so the code appears promptly. */
+  const fast = !!(d.pairing && d.running && (st === "waiting" || st === "pairing" || st === "code"));
+  if (fast && !pairFast) { pairFast = true; setTimeout(pairTick, 2000); }
+  pairFast = fast;
+}
+async function pairTick() {
+  if (!pairFast) return;
+  if (!document.hidden && !pollBusy) await refreshSendspin();
+  if (pairFast) setTimeout(pairTick, 2000);
 }
 /* One entry per network name, strongest access point first; hidden SSIDs are typed in. */
 function fillSsids(networks) {
@@ -615,6 +673,7 @@ function renderApps(d) {
   appsData = d;
   $("appsState").textContent = d.partition ? Math.round((d.free_kb || 0) / 1024 * 10) / 10 + " MB free" : "No APPS partition";
   $("appsRelease").textContent = d.release ? "Firmware " + d.release : "";
+  if (document.activeElement !== $("appsAuto")) $("appsAuto").checked = d.auto !== false;
   if (document.activeElement !== $("appRepo")) $("appRepo").value = d.repo || "";
   const box = $("appRows");
   box.textContent = "";
@@ -739,6 +798,13 @@ async function checkApps() {
   }
 }
 $("appsCheckBtn").onclick = checkApps;
+$("appsAuto").onchange = async () => {
+  const on = $("appsAuto").checked;
+  const r = await postForm("/cgi-bin/apps?action=auto", {auto: on ? "1" : "0"});
+  $("appsLog").textContent = r.ok ? (r.auto ? "Apps update automatically at startup when the repository has a newer firmware release's apps." :
+    "Automatic app updates are off. Use Check for Updates instead.") : ("Error: " + (r.error || "save_failed"));
+  refreshApps();
+};
 async function saveRepo(value) {
   $("repoLog").textContent = "Saving...";
   try {
@@ -762,6 +828,112 @@ function resetApp(name) {
   if (!confirm("Put " + label + " back to the version built into the firmware? It will be restarted.")) return;
   appAction(name, "reset", null, "resetting");
 }
+
+// ---- Firmware: A/B whole-firmware updates (/cgi-bin/firmware) ----
+const FW_ERRORS = {
+  needs_ab_layout: "This speaker's flash layout has no second firmware section yet. One more install with install0 (stage3ab) enables firmware updates here.",
+  not_newer: "The repository has nothing newer than the running firmware.",
+  checksum_mismatch: "The download did not match the repository's checksums; nothing was written.",
+  no_space: "Not enough free memory or space in /apps to hold the download.",
+  clock_not_set: "The speaker's clock is not set yet (it needs the network time to check certificates). Try again in a minute.",
+  certificate_rejected: "The repository's certificate was rejected.",
+  not_found: "The repository has no firmware images.",
+  fetch_failed: "The repository could not be reached.",
+  bad_index: "The repository's release.txt or SHA256SUMS could not be read.",
+  too_large: "The repository's firmware does not fit a firmware section.",
+  write_failed: "Writing the other section failed; the running firmware is untouched.",
+  no_previous: "There is no previous firmware to go back to.",
+  busy: "A firmware update is already running.",
+};
+let fwData = null, fwCheck = null, fwTimer = null;
+function fwSection(d, n) { return (d.sections || []).find(s => s.section === n); }
+function renderFirmware(d) {
+  fwData = d;
+  const busy = d.state && !["", "failed"].includes(d.state);
+  if (!d.ab) {
+    $("fwState").textContent = d.layout === "stage3" ? "Needs install0" : "Unavailable";
+    $("fwRunning").textContent = d.release ? "Firmware " + d.release : "";
+    $("fwOther").textContent = "";
+    $("fwCheckBtn").disabled = true;
+    $("fwRollbackBtn").hidden = true;
+    $("fwInstallRow").hidden = true;
+    $("fwLog").textContent = FW_ERRORS.needs_ab_layout;
+    return;
+  }
+  const other = fwSection(d, 1 - d.running);
+  $("fwState").textContent = busy ? d.state : (d.trial ? "On trial" : "Section " + d.running);
+  $("fwRunning").textContent = "Running " + (d.release || "?") + " (section " + d.running + ")";
+  $("fwOther").textContent = other && other.valid ? "Previous: " + (other.release || "unknown release") + " (section " + other.section + ")" :
+    "Other section: empty";
+  $("fwRollbackBtn").hidden = !(other && other.valid) || d.reboot_pending;
+  $("fwCheckBtn").disabled = !!busy;
+  $("fwInstallBtn").disabled = !!busy;
+  $("fwInstallRow").hidden = !(fwCheck && fwCheck.newer) || !!busy;
+  if (busy) $("fwLog").textContent = "Firmware update: " + d.state + "... (the speaker reboots when it is written)";
+  else if (d.reboot_pending) $("fwLog").textContent = "Section " + (1 - d.running) + " boots at the next restart.";
+  else if (d.trial) $("fwLog").textContent = "Firmware " + d.trial.release + " is on trial (boot " + d.trial.boots +
+    " of 3). It is kept once the speaker has run normally for a few minutes; otherwise the previous firmware comes back.";
+}
+async function refreshFirmware() {
+  try {
+    const d = await (await fetch("/cgi-bin/firmware", {cache:"no-store"})).json();
+    if (d.ok) renderFirmware(d);
+    const busy = d.state && !["", "failed"].includes(d.state);
+    clearTimeout(fwTimer);
+    if (busy) fwTimer = setTimeout(refreshFirmware, 3000);
+  } catch (e) {
+    if (!fwData) $("fwState").textContent = "--";
+    // Expected while the speaker reboots into new firmware; otherwise try again later.
+    clearTimeout(fwTimer);
+    fwTimer = setTimeout(refreshFirmware, fwData && fwData.state ? 5000 : 15000);
+  }
+}
+$("fwCheckBtn").onclick = async () => {
+  $("fwCheckBtn").disabled = true;
+  $("fwLog").textContent = "Checking the repository...";
+  try {
+    const d = await (await fetch("/cgi-bin/firmware?action=check", {cache:"no-store"})).json();
+    if (!d.ok) { $("fwLog").textContent = FW_ERRORS[d.error] || ("Error: " + (d.error || "check_failed")); fwCheck = null; return; }
+    fwCheck = d;
+    $("fwAvail").textContent = "Available: " + d.available + " (" + Math.round(d.size / 1024) + " KB)";
+    $("fwLog").textContent = d.newer ? "Firmware " + d.available + " is available. Installing writes the other section, then reboots." :
+      "The running firmware " + d.release + " is up to date (repository: " + d.available + ").";
+  } catch (e) {
+    $("fwLog").textContent = "The speaker did not answer the update check.";
+  } finally {
+    $("fwCheckBtn").disabled = false;
+    if (fwData) renderFirmware(fwData);
+  }
+};
+$("fwInstallBtn").onclick = async () => {
+  if (!fwCheck || !confirm("Install firmware " + fwCheck.available + " and reboot? Playback stops for the reboot; the current firmware stays as the fallback.")) return;
+  $("fwInstallBtn").disabled = true;
+  try {
+    const r = await fetch("/cgi-bin/firmware?action=update", {method:"POST"});
+    const d = await r.json();
+    if (!d.ok) { $("fwLog").textContent = FW_ERRORS[d.error] || ("Error: " + (d.error || "update_failed")); return; }
+    fwCheck = null;
+    $("fwLog").textContent = "Downloading and writing firmware " + "...";
+    setTimeout(refreshFirmware, 1000);
+  } catch (e) {
+    $("fwLog").textContent = "The speaker did not answer.";
+  }
+};
+$("fwRollbackBtn").onclick = async () => {
+  const other = fwData && fwSection(fwData, 1 - fwData.running);
+  if (!other || !confirm("Go back to firmware " + (other.release || "in section " + other.section) + " and reboot?")) return;
+  $("fwRollbackBtn").disabled = true;
+  $("fwLog").textContent = "Switching to the previous firmware (this rewrites it, about a minute), then rebooting...";
+  try {
+    const d = await (await fetch("/cgi-bin/firmware?action=rollback", {method:"POST"})).json();
+    $("fwLog").textContent = d.ok ? "Rebooting into firmware " + (d.release || "section " + d.section) + "..." :
+      (FW_ERRORS[d.error] || ("Error: " + (d.error || "rollback_failed")));
+  } catch (e) {
+    $("fwLog").textContent = "Rebooting...";
+  } finally {
+    $("fwRollbackBtn").disabled = false;
+  }
+};
 
 async function refreshSsh() {
   try {
@@ -798,12 +970,25 @@ async function setSendspinAccess(field, on, what) {
   $("rxLog").textContent = (on ? "Allowing " : "Stopping ") + what + "... SendSpin restarts, so a playing stream stops.";
   const r = await postForm("/cgi-bin/sendspin", {[field]: on ? "1" : "0"});
   $("rxLog").textContent = r.ok ? ("SendSpin " + what + (on ? " allowed." : " turned off.") +
-    (field === "pairing" && on ? (r.pairing_code ? " Enter code " + r.pairing_code + " in the server." : " The code appears once SendSpin has started.") : "")) :
+    (field === "pairing" && on ? " Start pairing from the server; the code appears here." : "")) :
     ("Error: " + (r.error || "save_failed"));
   refreshSendspin();
 }
 $("ssUnpaired").onchange = () => setSendspinAccess("unpaired", $("ssUnpaired").checked, "unpaired servers");
 $("ssPairing").onchange = () => setSendspinAccess("pairing", $("ssPairing").checked, "pairing");
+$("ssNewCode").onclick = async () => {
+  $("rxLog").textContent = "Ending this pairing attempt... SendSpin restarts, so a playing stream stops.";
+  const r = await postForm("/cgi-bin/sendspin", {new_code: "1"});
+  $("rxLog").textContent = r.ok ? "Start pairing again from the server; it gets a new code." : ("Error: " + (r.error || "new_code_failed"));
+  refreshSendspin();
+};
+$("ssForget").onclick = async () => {
+  if (!confirm("Forget every paired SendSpin server? They must pair again to connect while unpaired servers are not allowed.")) return;
+  $("rxLog").textContent = "Forgetting paired servers... SendSpin restarts.";
+  const r = await postForm("/cgi-bin/sendspin", {forget: "1"});
+  $("rxLog").textContent = r.ok ? "Paired servers forgotten." : ("Error: " + (r.error || "forget_failed"));
+  refreshSendspin();
+};
 $("ssEnable").onchange = async () => {
   const enable = $("ssEnable").checked;
   $("rxLog").textContent = enable ? "Enabling SendSpin..." : "Disabling SendSpin...";
@@ -973,7 +1158,7 @@ $("pwSaveBtn").onclick = async () => {
   };
   $("pwLog").textContent = msg[r.error] || ("Error: " + (r.error || "save_failed"));
 };
-refreshStatus(); refreshName(); refreshSendspin(); refreshWifi(); refreshApiKey(); refreshSsh(); refreshDsp(); refreshReceivers(); refreshPrio(); refreshApps();
+refreshStatus(); refreshName(); refreshSendspin(); refreshWifi(); refreshApiKey(); refreshSsh(); refreshDsp(); refreshReceivers(); refreshPrio(); refreshApps(); refreshFirmware();
 /* Each CGI costs the SH-4 up to a second, and playback already keeps it busy: refresh every 15 s
    while something plays, every 5 s when idle, one request after another, never while hidden. */
 const REFRESH_PLAYING_MS = 15000, REFRESH_IDLE_MS = 5000;

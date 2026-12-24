@@ -10,7 +10,7 @@
 #
 #   ZP100/images/    kernel + rootfs for install0, release.txt, SHA256SUMS
 #   ZP100/apps/      one binary per app + index.txt (what pp-app reads)
-#   ZP100/firmware/  install0.bin (bare-metal NAND installer, also RECOVERY)
+#   ZP100/firmware/  install0.bin (bare-metal NAND installer)
 #   ZP100/esp32/     classic ESP32 H-UDI probe firmware
 #   ZP100/tools/     payload server, install0 config/boot tools, layout, DSP extract
 #   ZP100/source/    what the GPL needs: Buildroot external tree, kernel patches
@@ -46,7 +46,7 @@ cp "$BIN/zImage" "$Z/images/zp100-uart-kernel.bin"
 cp "$BIN/rootfs.squashfs" "$Z/images/zp100-uart-rootfs.bin"
 {
 	echo "release=$release"
-	echo "layout=stage3"
+	echo "layout=stage3ab"
 	echo "kernel=zp100-uart-kernel.bin $(wc -c < "$BIN/zImage" | tr -d ' ') bytes"
 	echo "rootfs=zp100-uart-rootfs.bin $(wc -c < "$BIN/rootfs.squashfs" | tr -d ' ') bytes"
 	echo "built=$(date -u +%Y-%m-%dT%H:%MZ)"

@@ -31,7 +31,7 @@ This repository holds the built firmware, the apps, the ESP32 probe firmware and
 9. [Updating apps over the air](#9-updating-apps-over-the-air)
 10. [Using your own repository](#10-using-your-own-repository)
 11. [The DSP firmware](#11-the-dsp-firmware)
-12. [Recovery](#12-recovery)
+12. [Firmware updates and rollback](#12-firmware-updates-and-rollback)
 13. [NAND layout](#13-nand-layout)
 14. [Source code and licences](#14-source-code-and-licences)
 
@@ -47,7 +47,7 @@ ZP100/
               zp100-uart-kernel.bin, zp100-uart-rootfs.bin, release.txt, SHA256SUMS
   apps/       the updatable apps, one SH-4 binary each, and index.txt
               (the speaker reads index.txt to offer updates)
-  firmware/   install0.bin, the bare-metal NAND installer (also used as RECOVERY)
+  firmware/   install0.bin, the bare-metal NAND installer
   esp32/      firmware for the classic ESP32 H-UDI (JTAG) probe
   tools/      PC tools: payload server, install0 config and loader, layout, DSP extract
   source/     what the GPL requires: Buildroot external tree, kernel patches
@@ -221,15 +221,16 @@ Before an install, check that the speaker stays up through a `tap`, for example 
 
 A full install writes the kernel and root filesystem to NAND. The PC serves the files over HTTP. install0 is loaded into the speaker's RAM over JTAG, fetches the files over Ethernet, writes them and checks every page.
 
-Use the same procedure for a first install over the stock firmware and for a full upgrade of a speaker already running Project Phoenix. To update just one app, see [§9](#9-updating-apps-over-the-air); that is much quicker and needs no wiring.
+Use this procedure for a first install over the stock firmware, and once to move a speaker from an older Project Phoenix release (up to 2026.12.23-1810) to the A/B layout. After that, the whole firmware updates from the dashboard with no wiring ([§12](#12-firmware-updates-and-rollback)), and a single app from the **Apps** card ([§9](#9-updating-apps-over-the-air)).
 
 ### 7.1 Before you start
 
 - The ESP32 probe passes the checks in [§6](#6-flash-the-esp32-probe), and the UART console shows the Rincon banner.
 - The PC and the speaker are on the same wired network. You need a free static IP address on that network for the speaker during the install. The examples below use `192.168.1.60` for the speaker, `192.168.1.10` for the PC and `192.168.1.1` for the gateway.
 - Allow inbound TCP port 8080 on the PC's firewall.
-- **First install only:** back up your NAND. The first install of this layout also erases the settings partition.
-- **Upgrade only:** your settings (`/jffs`) and uploaded apps (`/apps`) are kept if you use `--keep-settings` and the partition layout has not changed. Otherwise they are erased.
+- **First install only:** back up your NAND. The first install erases the settings partition.
+- **Upgrade from an older Project Phoenix release:** your settings (`/jffs`) and uploaded apps (`/apps`) are kept if you use `--keep-settings`. That works from the older single-copy layout to the A/B layout, and from A/B to A/B. Going back from A/B to the older layout erases them.
+- **JTAG at power-on:** with the probe connected while the speaker powers on, the CPU is held in reset and the UART stays silent. Power the speaker on with the JTAG cable unplugged, wait for it to boot, then plug JTAG in.
 
 ### 7.2 Prepare the payload folder
 
@@ -243,22 +244,20 @@ mkdir -p ~/zp100-payload
 cp images/zp100-uart-kernel.bin images/zp100-uart-rootfs.bin ~/zp100-payload/
 ```
 
-install0 has a small configuration block holding the PC's address and the speaker's static address. Patch two copies: one to run now, and one to store on the speaker as RECOVERY (see [§12](#12-recovery)):
+install0 has a small configuration block holding the PC's address and the speaker's static address. Patch a copy:
 
 ```sh
 python3 tools/stage0-config.py patch firmware/install0.bin ~/install0-static.bin \
   --host-ip 192.168.1.10 --port 8080 \
   --static-ip 192.168.1.60 --netmask 255.255.255.0 --gateway 192.168.1.1
-
-cp ~/install0-static.bin ~/zp100-payload/zp100-recovery.bin
-python3 tools/stage0-config.py show ~/zp100-payload/zp100-recovery.bin
+python3 tools/stage0-config.py show ~/install0-static.bin
 ```
 
 ### 7.3 Start the payload server
 
 ```sh
 python3 tools/zp100-install-serve.py --payload ~/zp100-payload \
-  --layout tools/zp100-layout.conf --profile stage3 --port 8080
+  --layout tools/zp100-layout.conf --profile stage3ab --port 8080
 ```
 
 For an upgrade that keeps your settings and uploaded apps, add `--keep-settings`.
@@ -276,7 +275,7 @@ python3 tools/zp100-install0-boot.py \
 
 The script halts the CPU, sets up SDRAM, loads install0 at `0x8C800000`, starts it and follows its output on the UART until it finishes or refuses. It runs on Linux. On WSL, attach both USB adapters to WSL with `usbipd` first.
 
-On the UART you will see install0 fetch the manifest, the partition plan, the kernel, the root filesystem and the recovery image, then erase, write and verify. **A full install takes about 18–19 minutes.** After the kernel's first blocks the console goes quiet for about two minutes while the rest is written and read back. That is normal: don't power off.
+On the UART you will see install0 fetch the manifest, the partition plan, the kernel and the root filesystem, then erase, write and verify. It writes them to firmware copy 0 and clears copy 1, which the first update from the dashboard fills. **A full install takes about 18–19 minutes.** After the kernel's first blocks the console goes quiet for about two minutes while the rest is written and read back. That is normal: don't power off.
 
 Done looks like:
 
@@ -380,13 +379,13 @@ Versions look like `0.10.0+e634a19a`: the package version, then the first 8 hex 
 
 ## 10. Using your own repository
 
-The **App updates from** box in the Status card accepts:
+The **App updates from** box in the Status card sets where both app and firmware updates come from. It accepts:
 
 | Form | Example | Fetches from |
 |---|---|---|
 | `owner/repo` | `JustGav/ProjectPhoenix` (the default) | `https://raw.githubusercontent.com/owner/repo/main/ZP100/apps/` |
 | `owner/repo@branch` | `someone/ProjectPhoenix@testing` | the same, on that branch |
-| `https://…` | `https://example.com/phoenix/ZP100` | your own HTTPS server (the folder that contains `apps/`) |
+| `https://…` | `https://example.com/phoenix/ZP100` | your own HTTPS server (the folder that contains `apps/` and `images/`) |
 
 **Save Repo** stores it on the speaker. **Use Default** goes back to this repository. Only HTTPS is accepted, and the server's certificate must be signed by a public CA.
 
@@ -399,7 +398,7 @@ image=2026.12.23-1342
 zp100-sendspin 0.10.0+e634a19a e634a19a...f9ffca86a 592132 bin/zp100-sendspin
 ```
 
-A fork that publishes its own builds needs only this `ZP100/apps/` folder.
+A fork that publishes its own builds needs `ZP100/apps/` for app updates and `ZP100/images/` for firmware updates. `images/release.txt` must name a newer release than the speaker runs, and `images/SHA256SUMS` must list both image files.
 
 ---
 
@@ -419,17 +418,20 @@ ssh root@<speaker-address> '/etc/init.d/S55dsp start'
 
 ---
 
-## 12. Recovery
+## 12. Firmware updates and rollback
 
-The NAND holds two bootable sections. Section 0 is Project Phoenix. Section 1 is **RECOVERY**: a copy of install0 configured with the payload server and static address from [§7.2](#72-prepare-the-payload-folder).
+The NAND holds two copies of the firmware (kernel and root filesystem). The speaker runs one; an update is written to the other while the speaker keeps playing, so the running copy is never touched. Settings and apps live outside both copies and are kept.
 
-The bootloader starts RECOVERY only when section 0 fails its checks, for example after a power cut during an install. RECOVERY retries the payload server every 5 seconds. To recover:
+In the **Firmware** card:
 
-1. Start the payload server on the PC at the address the recovery image was configured with ([§7.3](#73-start-the-payload-server)).
-2. Power on the speaker. It installs the payload by itself, with no JTAG needed.
-3. Power-cycle it when the UART shows `install0 done`.
+1. **Check for Updates** reads `ZP100/images/release.txt` from the repository set in the Status card ([§10](#10-using-your-own-repository)).
+2. **Install & Reboot** appears when the repository has a newer release. The speaker downloads both images over HTTPS, checks them against `SHA256SUMS`, writes the other copy (about a minute), marks it as the newer one and reboots into it.
+3. The new firmware boots **on trial**. Once it has run for 3 minutes with its web server and `zp100d` up, it is kept. If it reboots three times without getting there, the speaker goes back to the previous copy by itself.
+4. **Boot Previous** switches back to the other copy at any time and reboots. Nothing is rewritten, so you can switch back again.
 
-RECOVERY does not help when the main kernel passes the bootloader's checks but fails to start. That needs the JTAG procedure in [§7](#7-install-or-upgrade-the-firmware). The automatic recovery path has been tested on the host but not yet on a speaker.
+The card also shows the release in each copy. If it says the layout has no second section, the speaker still has the older single-copy layout: install once more with install0 ([§7](#7-install-or-upgrade-the-firmware)).
+
+The automatic fall-back needs the new kernel to reach Linux. A kernel that never starts can't count its boots; reinstall with install0 in that case. Updates, the trial and **Boot Previous** have been tested on a speaker; the automatic fall-back after three failed boots has been tested in the emulator only.
 
 ---
 
@@ -440,12 +442,16 @@ RECOVERY does not help when the main kernel passes the bootloader's checks but f
 | Partition | Logical blocks | Size | Contents |
 |---|---|---|---|
 | MDP / table | 0–1 | 32 KiB | Unit identity (never erased) and the partition table |
-| KERNEL | 2–97 | 1.5 MiB | Linux 6.6 zImage (section 0, generation 2) |
-| ROOT | 98–481 | 6 MiB | SquashFS root filesystem, read-only |
+| KERNEL0 | 2–97 | 1.5 MiB | Linux 6.6 zImage, firmware copy 0 (boot section 0) |
+| ROOT0 | 98–481 | 6 MiB | SquashFS root filesystem, read-only, copy 0 |
 | JFFS | 482–609 | 2 MiB | Settings, keys, Wi-Fi, DSP firmware (`/jffs`) |
-| RECOVERY | 610–613 | 64 KiB | install0 (section 1, generation 1) |
-| APPS | 614–1125 | 8 MiB | Updated apps (`/apps`) |
-| Spare | 1126–2047 | 14.4 MiB | Unused, and the bad-block budget |
+| Unused | 610–613 | 64 KiB | Was RECOVERY in releases up to 2026.12.23-1810 |
+| APPS | 614–1125 | 8 MiB | Updated apps and firmware update log (`/apps`) |
+| KERNEL1 | 1126–1221 | 1.5 MiB | Linux zImage, firmware copy 1 (boot section 1) |
+| ROOT1 | 1222–1605 | 6 MiB | SquashFS root filesystem, copy 1 |
+| Spare | 1606–2047 | 6.9 MiB | Unused, and the bad-block budget |
+
+The bootloader starts the copy with the higher generation number. install0 writes copy 0 at generation 2; each update or **Boot Previous** gives the chosen copy the next number.
 
 ---
 

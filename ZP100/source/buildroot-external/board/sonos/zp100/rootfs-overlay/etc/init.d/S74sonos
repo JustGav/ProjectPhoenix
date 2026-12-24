@@ -7,7 +7,9 @@ DAEMON="${SONOS_BIN:-/usr/bin/zp100-sonos}"
 PIDFILE="${SONOS_PIDFILE:-/var/run/zp100-sonos.pid}"
 CONF="${SONOS_CONF:-/jffs/pp-settings/sonos.conf}"
 STATUS="${SONOS_STATUS:-/var/run/zp100-sonos.status}"
-LOG="${SONOS_LOG:-/var/log/zp100-sonos.log}"
+# No log by default: /var/log is in RAM and nothing trims it. Set
+# SONOS_LOG=/var/log/zp100-sonos.log to debug.
+LOG="${SONOS_LOG:-/dev/null}"
 
 enabled=0
 

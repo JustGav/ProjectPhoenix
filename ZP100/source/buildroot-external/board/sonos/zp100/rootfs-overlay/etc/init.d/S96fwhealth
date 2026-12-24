@@ -1,0 +1,31 @@
+#!/bin/sh
+# /etc/init.d/S96fwhealth - trial boots after a firmware update (see /usr/sbin/pp-firmware).
+#
+# After pp-firmware update, the new section boots on trial. Each boot counts once here;
+# after three boots that never settled, pp-firmware rolls back to the previous section
+# and reboots. A boot settles when the web server and zp100d are still running
+# HEALTH_WAIT seconds after startup, which ends the trial and keeps the update.
+# Without a trial this does nothing.
+
+PP_FIRMWARE="${PP_FIRMWARE_BIN:-/usr/sbin/pp-firmware}"
+TRIAL="${PP_FW_TRIAL:-/jffs/pp-settings/firmware-trial}"
+HEALTH_WAIT="${PP_FW_HEALTH_WAIT:-180}"
+
+start() {
+	[ -s "$TRIAL" ] || return 0
+	printf "Checking firmware trial: "
+	"$PP_FIRMWARE" boot-check </dev/null 2>&1 | tail -n 1
+	[ -s "$TRIAL" ] || return 0
+	(
+		sleep "$HEALTH_WAIT"
+		if pidof httpd >/dev/null 2>&1 && pidof zp100d >/dev/null 2>&1; then
+			"$PP_FIRMWARE" confirm >/dev/null 2>&1
+		fi
+	) </dev/null >/dev/null 2>&1 &
+}
+
+case "$1" in
+	start) start ;;
+	stop|restart|reload) ;;
+	*) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac

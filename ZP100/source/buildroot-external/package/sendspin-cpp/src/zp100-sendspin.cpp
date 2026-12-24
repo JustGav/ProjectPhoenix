@@ -97,30 +97,6 @@ std::string zp100d_ctl(const char* cmd) {
 
 // The 8-digit static pairing code, made once from /dev/urandom and kept in the state store so
 // a server can be paired with the code the dashboard shows. nullopt if it cannot be made.
-std::optional<std::string> load_pairing_code(zp100::StateStore& store) {
-    uint8_t buf[16];
-    if (auto n = store.read("pairing_code", buf, sizeof buf); n.has_value() && *n == 8) {
-        bool digits = true;
-        for (size_t i = 0; i < 8; i++) digits = digits && buf[i] >= '0' && buf[i] <= '9';
-        if (digits) return std::string(reinterpret_cast<char*>(buf), 8);
-    }
-    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return std::nullopt;
-    std::string code;
-    while (code.size() < 8) {
-        uint8_t b;
-        if (::read(fd, &b, 1) != 1) break;
-        if (b >= 250) continue;  // reject 250-255 so every digit is equally likely
-        code.push_back(static_cast<char>('0' + b % 10));
-    }
-    ::close(fd);
-    if (code.size() != 8 ||
-        !store.write("pairing_code", reinterpret_cast<const uint8_t*>(code.data()), 8)) {
-        return std::nullopt;
-    }
-    return code;
-}
-
 // Speaker volume (0-100) and mute as zp100d reports them; nullopt when the reply lacks them.
 struct SpeakerLevel {
     uint8_t volume;
@@ -151,7 +127,33 @@ const char* sendspin_status_path() {
     return (v != nullptr && v[0] != '\0') ? v : "/var/run/zp100-sendspin.status";
 }
 
-void write_playing_status(int playing) {
+// What the dashboard shows (cgi-bin/sendspin reads the status file). Main loop only.
+struct Zp100Status {
+    int playing = 0;
+    // off: pairing not allowed; waiting: allowed, no attempt yet; pairing: a server started;
+    // code: the code to type into the server is pair_code; paired; failed: see pair_reason.
+    std::string pair_state = "off";
+    std::string pair_code;
+    std::string pair_server;
+    std::string pair_reason;
+    std::string session = "none";  // none, paired or unpaired: the current connection
+    std::string server_name;
+};
+Zp100Status g_status;
+
+// One line per value: drop anything that would break the key=value file or the JSON.
+std::string status_text(std::string_view v, size_t max) {
+    std::string out;
+    for (char c : v) {
+        if (out.size() >= max) break;
+        if (static_cast<unsigned char>(c) < 0x20 || c == '"' || c == '\\') continue;
+        out.push_back(c);
+    }
+    return out;
+}
+
+void write_status() {
+    const Zp100Status& st = g_status;
     const char* path = sendspin_status_path();
     char tmp[512];
     std::snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -159,13 +161,33 @@ void write_playing_status(int playing) {
     if (fp == nullptr) {
         return;
     }
-    std::fprintf(fp, "playing=%d\n", playing ? 1 : 0);
+    std::fprintf(fp,
+                 "playing=%d\npairing_state=%s\npairing_code=%s\npairing_server=%s\n"
+                 "pairing_reason=%s\nsession=%s\nserver_name=%s\n",
+                 st.playing, st.pair_state.c_str(), st.pair_code.c_str(), st.pair_server.c_str(),
+                 st.pair_reason.c_str(), st.session.c_str(), st.server_name.c_str());
     if (std::fclose(fp) != 0) {
         std::remove(tmp);
         return;
     }
     if (std::rename(tmp, path) != 0) {
         std::remove(tmp);
+    }
+}
+
+void write_playing_status(int playing) {
+    g_status.playing = playing ? 1 : 0;
+    write_status();
+}
+
+const char* abort_reason_name(SendspinPairAbortReason r) {
+    switch (r) {
+        case SendspinPairAbortReason::ATTEMPT_TIMEOUT: return "timeout";
+        case SendspinPairAbortReason::CONCURRENT_ATTEMPT: return "busy";
+        case SendspinPairAbortReason::METHOD_NOT_SUPPORTED: return "method_not_supported";
+        case SendspinPairAbortReason::PAIRING_CODE_MISMATCH: return "wrong_code";
+        case SendspinPairAbortReason::USER_CANCELLED: return "cancelled";
+        default: return "error";
     }
 }
 
@@ -302,16 +324,42 @@ struct Zp100ClientListener : SendspinClientListener {
     void on_time_sync_updated(float err) override {
         std::fprintf(stderr, "zp100-sendspin: time_sync_err=%.1fus\n", err);
     }
+    // A server asks to pair; with pairing allowed the library then hands over a fresh
+    // six-digit code (on_pairing_code) for the dashboard to show until the attempt ends.
     void on_pairing_attempt(std::string_view sid) override {
         std::fprintf(stderr, "zp100-sendspin: pairing_attempt server=%.*s\n",
                      static_cast<int>(sid.size()), sid.data());
+        g_status.pair_state = "pairing";
+        g_status.pair_code.clear();
+        g_status.pair_reason.clear();
+        g_status.pair_server = status_text(sid, 8);
+        write_status();
     }
-    void on_open_pairing_window() override {
-        std::fprintf(stderr, "zp100-sendspin: pairing attempt waiting (pairing is turned off)\n");
+    void on_pairing_code(std::string_view code, SendspinPairingCodeFormat) override {
+        g_status.pair_state = "code";
+        g_status.pair_code = status_text(code, 16);
+        write_status();
+    }
+    void on_clear_pairing_code() override {
+        g_status.pair_code.clear();
+        if (g_status.pair_state == "code") g_status.pair_state = "pairing";
+        write_status();
     }
     void on_paired(std::string_view sid) override {
         std::fprintf(stderr, "zp100-sendspin: paired server=%.*s\n",
                      static_cast<int>(sid.size()), sid.data());
+        g_status.pair_state = "paired";
+        g_status.pair_code.clear();
+        g_status.pair_server = status_text(sid, 8);
+        write_status();
+    }
+    void on_pairing_aborted(std::string_view sid, SendspinPairAbortReason reason) override {
+        std::fprintf(stderr, "zp100-sendspin: pairing failed server=%.*s reason=%s\n",
+                     static_cast<int>(sid.size()), sid.data(), abort_reason_name(reason));
+        g_status.pair_state = "failed";
+        g_status.pair_code.clear();
+        g_status.pair_reason = abort_reason_name(reason);
+        write_status();
     }
 };
 
@@ -327,7 +375,7 @@ void print_usage(const char* prog) {
                  "  -u URL    Connect outbound to ws://host:port/path\n"
                  "  -o PATH   PCM audio sink path (file/FIFO/device, or 'null'; default: null)\n"
                  "  -a        Allow unpaired access\n"
-                 "  -P        Allow pairing with the static pairing code (holds the window open)\n"
+                 "  -P        Allow pairing: show a six-digit code per attempt on the dashboard\n"
                  "  -t SECS   Auto-exit after SECS seconds (0 = run until SIGINT/SIGTERM)\n"
                  "  -v        Verbose logging\n"
                  "  -h        Show this help\n",
@@ -380,17 +428,21 @@ int main(int argc, char** argv) {
     if (!sink.open_sink()) {
         return 1;
     }
+    g_status.pair_state = pairing ? "waiting" : "off";
     write_playing_status(0);
 
     const char* state_env = std::getenv("SENDSPIN_STATE_DIR");
     JffsPersistence persistence(state_env != nullptr && state_env[0] != '\0'
                                     ? state_env
                                     : "/jffs/pp-settings/sendspin");
-    zp100::StateStore code_store(persistence.dir());
-    const auto pairing_code = load_pairing_code(code_store);
 
     SendspinClientConfig cfg;
-    if (pairing_code) cfg.static_pairing_code = *pairing_code;
+    // Pairing uses the dynamic code: the speaker makes a new six-digit code for every attempt
+    // and the dashboard shows it. No code method is advertised while pairing is off.
+    if (pairing) {
+        cfg.pairing_code_out_channels = {SendspinPairingCodeChannel::DISPLAY};
+        cfg.pairing_code_formats = {SendspinPairingCodeFormat::DIGITS};
+    }
     cfg.name = name;
     cfg.product_name = "Sonos ZP100 (Rincon SH-4)";
     cfg.manufacturer = "Sonos-SendSpin";
@@ -435,8 +487,7 @@ int main(int argc, char** argv) {
     }
 
     std::fprintf(stderr, "zp100-sendspin: listening port=%u name=\"%s\" sink=%s unpaired=%d pairing=%d%s\n",
-                 port, name.c_str(), sink_path.c_str(), unpaired ? 1 : 0, pairing ? 1 : 0,
-                 pairing_code ? "" : " (no pairing code)");
+                 port, name.c_str(), sink_path.c_str(), unpaired ? 1 : 0, pairing ? 1 : 0, "");
     std::fprintf(stderr, "zp100-sendspin: client_id=%s\n", client.client_id().c_str());
     if (auto tok = client.client_pairing_token(); tok.has_value()) {
         std::fprintf(stderr, "zp100-sendspin: pairing_token=%.*s\n",
@@ -449,6 +500,30 @@ int main(int argc, char** argv) {
 
     // Keep the server's view of volume and mute in step with the speaker: changes from the
     // buttons or dashboard are reported back, polled once a second on the main loop.
+    // The dashboard shows whether the current server is paired, polled with the level. The
+    // name of the last server paired with is kept in /jffs beside the pairing records (written
+    // only when it changes), so the dashboard can show it when nothing is connected.
+    zp100::StateStore name_store(persistence.dir());
+    auto sync_session = [&client, &name_store]() {
+        std::string session = "none", sname;
+        if (client.is_connected()) {
+            session = client.is_paired() ? "paired" : "unpaired";
+            if (auto info = client.server_information(); info.has_value())
+                sname = status_text(info->name, 64);
+        }
+        if (session != g_status.session || sname != g_status.server_name) {
+            g_status.session = session;
+            g_status.server_name = sname;
+            write_status();
+            if (session == "paired" && !sname.empty()) {
+                uint8_t old[64];
+                auto n = name_store.read("paired_name", old, sizeof old);
+                if (!n || std::string_view(reinterpret_cast<char*>(old), *n) != sname)
+                    name_store.write("paired_name", reinterpret_cast<const uint8_t*>(sname.data()),
+                                     sname.size());
+            }
+        }
+    };
     auto sync_speaker_level = [&player]() {
         const auto level = parse_speaker_level(zp100d_ctl("status"));
         if (!level) return;
@@ -457,20 +532,13 @@ int main(int argc, char** argv) {
     };
     sync_speaker_level();
     int64_t next_level_poll = monotonic_us() + 1000000;
-    // With pairing allowed, keep the pairing window open: the library closes it after 5 minutes,
-    // a success or five failed codes, so re-open it every 30 s. With pairing off it stays shut
-    // and code attempts wait for a window that never opens.
-    int64_t next_window = 0;
 
     const auto start = std::chrono::steady_clock::now();
     while (g_running.load()) {
         client.loop();
-        if (pairing && pairing_code && monotonic_us() >= next_window) {
-            client.confirm_pairing_window();
-            next_window = monotonic_us() + 30000000;
-        }
         if (monotonic_us() >= next_level_poll) {
             sync_speaker_level();
+            sync_session();
             next_level_poll = monotonic_us() + 1000000;
         }
         if (run_secs > 0) {

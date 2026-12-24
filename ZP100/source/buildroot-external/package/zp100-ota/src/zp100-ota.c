@@ -625,8 +625,18 @@ typedef struct {
 
 static int detect_mounted_section(void)
 {
-	/* Check /proc/cmdline for zp100.section=0|1 or root=/dev/mtdblock2|5 */
-	FILE *f = fopen("/proc/cmdline", "r");
+	/* The kernel's own record of the section it booted and took its rootfs from
+	 * (nand_rincon, linux patch 0029). */
+	FILE *f = fopen(getenv("ZP100_BOOT_SECTION_FILE") ? getenv("ZP100_BOOT_SECTION_FILE")
+	                                                  : "/sys/firmware/zp100/boot_section", "r");
+	if (f) {
+		int v = -1;
+		if (fscanf(f, "%d", &v) != 1) v = -1;
+		fclose(f);
+		if (v == 0 || v == 1) return v;
+	}
+	/* Older kernels: /proc/cmdline zp100.section=0|1 or root=/dev/mtdblock2|5 */
+	f = fopen("/proc/cmdline", "r");
 	if (!f) return -1;
 	char buf[1024];
 	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
@@ -675,7 +685,9 @@ static int scan_chip(nand_dev_t *dev, const layout_t *l, int active_override, sc
 	} else {
 		int mounted = detect_mounted_section();
 		if (st->selected < 0) { st->active = -1; st->inactive = -1; return RC_DETECT_MISMATCH; }
-		if (mounted >= 0 && mounted != st->selected) return RC_DETECT_MISMATCH;
+		/* The kernel's own record (sysfs) is authoritative. It differs from the
+		 * selected section only after a commit or rollback this boot: the other
+		 * section now wins at the next reboot (reboot_pending in status). */
 		st->active = (mounted >= 0) ? mounted : st->selected;
 	}
 	st->inactive = 1 - st->active;
@@ -890,6 +902,19 @@ static void scrub_inactive_slot(const nand_dev_t *dev, const part_eval_t *rpe, c
 	if (dev->fd >= 0) fsync(dev->fd);
 }
 
+/* Page sequence number, OOB[12..15] little-endian. Rincon's nand_load compares it with
+ * its running page count: data pages count up from 0 (padding after the payload
+ * included) and the partition-last (end) page repeats the count of pages before it.
+ * Without it Rincon prints "unexpected sequence number" and refuses the section
+ * (seen with the real boot ROM in QEMU, 2026-12-23; install0 writes the same). */
+static void put_seq(uint8_t oob[OOB_SIZE], uint32_t seq)
+{
+	oob[12] = (uint8_t)(seq & 0xFF);
+	oob[13] = (uint8_t)((seq >> 8) & 0xFF);
+	oob[14] = (uint8_t)((seq >> 16) & 0xFF);
+	oob[15] = (uint8_t)((seq >> 24) & 0xFF);
+}
+
 /* ---------- Stream-write one partition (optionally holding back last page) ---------- */
 static int stream_write_partition(const nand_dev_t *dev, const part_eval_t *pe,
                                   FILE *in, size_t payload_len, const char *want_sha256,
@@ -909,6 +934,7 @@ static int stream_write_partition(const nand_dev_t *dev, const part_eval_t *pe,
 
 	uint8_t page[PAGE_SIZE];
 	uint8_t oob[OOB_SIZE];
+	uint32_t seq = 0;
 
 	for (int bi = 0; bi < nblk; bi++) {
 		int pb = blocks[bi];
@@ -931,6 +957,7 @@ static int stream_write_partition(const nand_dev_t *dev, const part_eval_t *pe,
 				oob[9] = TAG_END_1;
 				oob[10] = (uint8_t)(gen & 0xFF);
 				oob[11] = (uint8_t)((gen >> 8) & 0xFF);
+				put_seq(oob, seq);
 				fill_oob_ecc(page, oob, use_ecc);
 				if (nand_write_page_raw(dev, pb, pi, page, oob) < 0) return RC_FLASH_IO;
 				return RC_OK;
@@ -949,6 +976,7 @@ static int stream_write_partition(const nand_dev_t *dev, const part_eval_t *pe,
 			oob[9] = TAG_CONT_1;
 			oob[10] = (uint8_t)(gen & 0xFF);
 			oob[11] = (uint8_t)((gen >> 8) & 0xFF);
+			put_seq(oob, seq++);
 			fill_oob_ecc(page, oob, use_ecc);
 			if (nand_write_page_raw(dev, pb, pi, page, oob) < 0) return RC_FLASH_IO;
 		}
@@ -1020,6 +1048,8 @@ static int write_commit_page(const nand_dev_t *dev, const part_eval_t *kpe,
 	oob[9] = TAG_END_1;
 	oob[10] = (uint8_t)(gen & 0xFF);
 	oob[11] = (uint8_t)((gen >> 8) & 0xFF);
+	/* The end page follows every other page of the partition's good blocks. */
+	put_seq(oob, (uint32_t)kpe->good_blocks * PAGES_PER_BLOCK - 1u);
 	fill_oob_ecc(page, oob, use_ecc);
 
 	if (nand_write_page_raw(dev, kpe->end_phys, PAGES_PER_BLOCK - 1, page, oob) < 0)
@@ -1077,9 +1107,11 @@ static void print_status(const layout_t *l, const scan_state_t *st, bool json)
 
 	if (json) {
 		printf("{\"profile\":\"%s\",\"active\":%d,\"inactive\":%d,\"selected\":%d,"
+		       "\"reboot_pending\":%s,"
 		       "\"g_next\":%u,\"gen_limit_reached\":%s,\"pending_commit\":%s,"
 		       "\"sections\":[",
 		       l->profile, st->active, st->inactive, st->selected,
+		       (st->selected >= 0 && st->selected != st->active) ? "true" : "false",
 		       (unsigned)g_next, can_next ? "false" : "true",
 		       st->pending_commit ? "true" : "false");
 		for (int s = 0; s < 2; s++) {

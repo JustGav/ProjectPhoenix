@@ -1,0 +1,67 @@
+#!/bin/sh
+# /www/cgi-bin/firmware - whole-firmware A/B updates (see /usr/sbin/pp-firmware).
+#
+# GET                     -> pp-firmware status (layout, running section, both sections, trial)
+# GET  ?action=check      -> the repository's release and whether it is newer
+# POST ?action=update     -> start the update in the background; poll GET for "state".
+#                            The speaker reboots into the new section when it is written.
+# POST ?action=rollback   -> boot the previous section (rewrites its generation), reboot
+PP_FIRMWARE="${PP_FIRMWARE_BIN:-/usr/sbin/pp-firmware}"
+RUN_DIR="${PP_RUN_DIR:-/var/run}"
+
+hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
+fail() { hdr "$1"; printf '{"ok":false,"error":"%s"}\n' "$2"; exit 0; }
+
+check_origin() {
+	src="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$src" ] && [ -n "${HTTP_HOST:-}" ] || return 1
+	case "$src" in
+		"http://${HTTP_HOST}"|"http://${HTTP_HOST}/"*|"https://${HTTP_HOST}"|"https://${HTTP_HOST}/"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+query_val() { printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+
+reply() {
+	case "$1" in
+		*'"ok":true'*) hdr "200 OK" ;;
+		*'"error":"busy"'*) hdr "409 Conflict" ;;
+		*'"error":"clock_not_set"'*|*'"error":"certificate_rejected"'*|*'"error":"not_found"'*|*'"error":"fetch_failed"'*|*'"error":"bad_index"'*)
+			hdr "502 Bad Gateway" ;;
+		*) hdr "400 Bad Request" ;;
+	esac
+	printf '%s\n' "$1"
+}
+
+case "${REQUEST_METHOD:-GET}" in
+GET)
+	case "$(query_val action)" in
+		check) reply "$("$PP_FIRMWARE" check)" ;;
+		*) reply "$("$PP_FIRMWARE" status)" ;;
+	esac
+	;;
+POST)
+	check_origin || fail "403 Forbidden" "origin_check_failed"
+	case "$(query_val action)" in
+	update)
+		st=$("$PP_FIRMWARE" status)
+		case "$st" in *'"ab":true'*) ;; *) fail "400 Bad Request" "needs_ab_layout" ;; esac
+		[ -d "$RUN_DIR/pp-firmware.lock" ] && fail "409 Conflict" "busy"
+		# Runs for minutes and ends in a reboot: detach it from the request.
+		( "$PP_FIRMWARE" update > "$RUN_DIR/pp-firmware.result" 2>&1 ) </dev/null >/dev/null 2>&1 &
+		hdr "202 Accepted"
+		printf '{"ok":true,"started":true}\n'
+		;;
+	rollback)
+		reply "$("$PP_FIRMWARE" rollback)"
+		;;
+	*)
+		fail "400 Bad Request" "unknown_action"
+		;;
+	esac
+	;;
+*)
+	fail "405 Method Not Allowed" "method_not_allowed"
+	;;
+esac

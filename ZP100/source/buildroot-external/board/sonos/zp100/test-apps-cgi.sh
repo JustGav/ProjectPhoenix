@@ -225,6 +225,59 @@ grep -q 'https://raw.githubusercontent.com/nobody/missing/main/ZP100/apps/index.
 FAKE_FETCH_RC=8 REQUEST_METHOD=GET QUERY_STRING=action=check sh "$CGI" | grep -q '^Status: 502' || fail "502 for fetch errors"
 pass "reports clock, certificate, network and missing-repository errors"
 
+# ---- automatic updates at startup ----
+printf 'repo=' > "$W/form"; run POST "action=repo" "$W/form" >/dev/null
+run GET "" | grep -q '"auto":true' || fail "auto not on by default"
+# The repository publishes an equal release: nothing changes.
+out=$(sh "$TOOL" autoupdate)
+printf '%s' "$out" | grep -q '"ok":true,"auto":true,"image":"2026.12.23","reset":\["zp100-cast"\],"updated":\[\]' || fail "equal release updated: $out"
+# (the Cast upload above has no recorded release, so it counts as older than the image)
+[ -e "$W/apps/bin/zp100-cast" ] && fail "stale cast upload kept"
+# A newer release: sendspin (uploaded from 2026.12.23) and sonos (factory) update.
+elf "$W/repo/apps/bin/zp100-sendspin" "GOOD-repo003"
+elf "$W/repo/apps/bin/zp100-sonos" "GOOD-repo004"
+{
+	echo "format=1"
+	echo "image=2026.12.24-0100"
+	echo "zp100-sendspin 0.3.0+dddd $(sha "$W/repo/apps/bin/zp100-sendspin") $(wc -c < "$W/repo/apps/bin/zp100-sendspin") bin/zp100-sendspin"
+	echo "zp100-sonos 0.2.0+eeee $(sha "$W/repo/apps/bin/zp100-sonos") $(wc -c < "$W/repo/apps/bin/zp100-sonos") bin/zp100-sonos"
+	echo "zp100d 0.1.0+bbbb $(sha "$W/factory/usr/sbin/zp100d") 30 bin/zp100d"
+} > "$W/repo/apps/index.txt"
+run GET "action=check" | grep -q '"name":"zp100-sonos","installed":"0.1.0+aaaa","available":"0.2.0+eeee","size":[0-9]*,"update":true,"newer":true' || fail "check newer flag"
+out=$(sh "$TOOL" autoupdate)
+printf '%s' "$out" | grep -q '"name":"zp100-sendspin","result":{"ok":true,"name":"zp100-sendspin","version":"0.3.0+dddd"' || fail "sendspin auto: $out"
+printf '%s' "$out" | grep -q '"name":"zp100-sonos","result":{"ok":true' || fail "sonos auto: $out"
+printf '%s' "$out" | grep -q 'zp100d' && fail "unchanged zp100d touched: $out"
+grep -q 'GOOD-repo004' "$W/apps/bin/zp100-sonos" || fail "sonos not installed"
+[ "$(cat "$W/apps/bin/zp100-sonos.version" | cut -d' ' -f1,3)" = "0.2.0+eeee 2026.12.24-0100" ] || fail "release not recorded"
+pass "startup update installs apps from a newer image release and records it"
+# The same release again, and an older repository than the running image: no downgrade.
+sh "$TOOL" autoupdate | grep -q '"updated":\[\]' || fail "same release reinstalled"
+echo 2026.12.25-0000 > "$W/release"
+elf "$W/repo/apps/bin/zp100-airplay" "GOOD-repo005"
+echo "zp100-airplay 0.0.9+ffff $(sha "$W/repo/apps/bin/zp100-airplay") $(wc -c < "$W/repo/apps/bin/zp100-airplay") bin/zp100-airplay" >> "$W/repo/apps/index.txt"
+out=$(sh "$TOOL" autoupdate)
+printf '%s' "$out" | grep -q '"updated":\[\]' || fail "downgraded from an older release: $out"
+[ -e "$W/apps/bin/zp100-airplay" ] && fail "factory airplay replaced by an older build"
+pass "never installs an app from an older or equal image release"
+# The uploads from 2026.12.24 are now older than the 2026.12.25 image: back to factory.
+printf '%s' "$out" | grep -q '"reset":\["zp100-sendspin","zp100-sonos"\]' || fail "stale uploads kept: $out"
+[ -e "$W/apps/bin/zp100-sendspin" ] || [ -e "$W/apps/bin/zp100-sonos" ] && fail "stale upload still active"
+tail -n 1 "$W/init.log" | grep -q 'start GOOD-factory' || fail "factory copy not restarted"
+pass "uploads older than a newly installed image give way to the image's copy"
+# Off: nothing is fetched.
+printf 'auto=0' > "$W/form"
+run POST "action=auto" "$W/form" | grep -q '"ok":true,"auto":false' || fail "auto off"
+printf 'auto=0' > "$W/form"; run POST "action=auto" "$W/form" http://evil.test | grep -q origin_check_failed || fail "auto cross-origin"
+printf 'auto=2' > "$W/form"; run POST "action=auto" "$W/form" | grep -q bad_value || fail "auto bad value"
+echo 2026.12.20-0000 > "$W/release"
+: > "$W/fetch.log"
+sh "$TOOL" autoupdate | grep -q '"ok":true,"auto":false,"updated":\[\]' || fail "ran while off"
+[ -s "$W/fetch.log" ] && fail "fetched while off"
+run GET "" | grep -q '"auto":false' || fail "list auto off"
+printf 'auto=1' > "$W/form"; run POST "action=auto" "$W/form" | grep -q '"auto":true' || fail "auto on"
+pass "automatic updates can be turned off and on from the dashboard"
+
 ls "$W/tmp" | grep -q . && fail "upload temp files left behind"
 grep -q 'rejected zp100-sendspin' "$W/apps/update.log" || fail "update log"
 cleanup

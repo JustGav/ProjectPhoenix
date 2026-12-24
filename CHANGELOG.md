@@ -2,7 +2,20 @@
 
 Releases of Project Phoenix for the Sonos ZP100. A release is named after its build time in UTC (`YYYY.MM.DD-HHMM`). That is the `release=` line in `ZP100/images/release.txt`, and the speaker shows it on the dashboard.
 
-A new image needs a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the dashboard's **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
+From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
+
+## 2026.12.24-1023
+
+**Firmware updates over the air, with rollback.** Install this release once with install0, using `--profile stage3ab` (add `--keep-settings` to keep your settings and apps). Every later release then installs from the dashboard.
+
+- **A/B layout.** The NAND now holds two copies of the firmware. An update is written to the copy that isn't running, then the speaker reboots into it. The RECOVERY partition is gone; the second copy takes over its job.
+- **Firmware card.** Check for Updates, Install & Reboot, and Boot Previous. It shows the release in each copy. Updates come from the same repository as app updates (`ZP100/images/`) and are checked against `SHA256SUMS` before anything is written.
+- **Trial boots.** A new release is kept after 3 minutes with the web server and `zp100d` running. After three boots that never get there, the speaker goes back to the previous copy by itself.
+- **Apps update themselves at start-up** (new switch in the Apps card, on by default). An uploaded app older than the running firmware is dropped.
+- **SendSpin pairing:** a pairing code on the SendSpin card, refreshed for each attempt, and **Forget** to drop paired controllers.
+- **install0 works on a speaker that can't boot.** It used to hang on the first PCI read when started from a cold board; it now talks to the Ethernet chip first.
+- **Less CPU:** the players no longer write logs. The resampler used by Chromecast, AirPlay and Sonos was replaced.
+- Tested on a speaker: install, update into the second copy, trial kept, and Boot Previous.
 
 ## 2026.12.23-1810
 

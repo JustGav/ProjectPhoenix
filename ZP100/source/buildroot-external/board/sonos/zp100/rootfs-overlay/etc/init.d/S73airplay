@@ -7,7 +7,9 @@ DAEMON="${AIRPLAY_BIN:-/usr/bin/zp100-airplay}"
 PIDFILE="${AIRPLAY_PIDFILE:-/var/run/zp100-airplay.pid}"
 CONF="${AIRPLAY_CONF:-/jffs/pp-settings/airplay.conf}"
 STATUS="${AIRPLAY_STATUS:-/var/run/zp100-airplay.status}"
-LOG="${AIRPLAY_LOG:-/var/log/zp100-airplay.log}"
+# No log by default: /var/log is in RAM and nothing trims it. Set
+# AIRPLAY_LOG=/var/log/zp100-airplay.log to debug.
+LOG="${AIRPLAY_LOG:-/dev/null}"
 
 enabled=0
 

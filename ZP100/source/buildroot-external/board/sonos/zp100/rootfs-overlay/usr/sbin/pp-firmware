@@ -1,0 +1,292 @@
+#!/bin/sh
+# pp-firmware - whole-firmware (kernel + rootfs) updates over the network, A/B.
+#
+# Needs the stage3ab NAND layout: two Rincon boot sections, KERNEL0/ROOT0 and
+# KERNEL1/ROOT1. The update is written to the section that is not running, at a
+# higher generation, and committed last (zp100-ota); Rincon then boots it. The running
+# section is never touched, so a failed or cut-off update leaves the speaker as it was.
+#
+# Updates come from the same repository as app updates (pp-app repo): ZP100/images/
+# release.txt, SHA256SUMS, zp100-uart-kernel.bin and zp100-uart-rootfs.bin.
+#
+# After an update the new section boots on trial. S96fwhealth counts its boots; once
+# the speaker has run for a while with its web server and zp100d up, the trial ends.
+# If it reboots three times without getting there, it rolls back to the previous
+# section. A kernel that never reaches userspace cannot roll itself back: choose the
+# other section from the Rincon console, or reinstall with install0.
+#
+# pp-firmware status        JSON: layout, running section, both sections, trial
+# pp-firmware check         JSON: the repository's release and whether it is newer
+# pp-firmware update        download, verify, write the other section, reboot
+#   [--no-reboot]           ... but leave the reboot to the caller
+# pp-firmware rollback      make the other (previous) section the one that boots, reboot
+# pp-firmware boot-check    S96fwhealth: count a trial boot, roll back after three
+# pp-firmware confirm       end the trial (the new firmware is healthy)
+SETTINGS="${PP_SETTINGS:-/jffs/pp-settings}"
+SECTIONS="${PP_FW_SECTIONS:-$SETTINGS/firmware-sections}"
+TRIAL="${PP_FW_TRIAL:-$SETTINGS/firmware-trial}"
+RUN_DIR="${PP_RUN_DIR:-/var/run}"
+STATE="$RUN_DIR/pp-firmware.state"
+OTA="${PP_OTA_BIN:-/usr/sbin/zp100-ota}"
+OTA_ARGS="${PP_OTA_ARGS:---profile stage3ab --skip-backup-gate}"
+PP_APP="${PP_APP_BIN:-/usr/sbin/pp-app}"
+FETCH="${PP_FETCH_BIN:-/usr/sbin/pp-fetch}"
+RELEASE_FILE="${PP_RELEASE_FILE:-/etc/pp-release}"
+PROC_MTD="${PP_PROC_MTD:-/proc/mtd}"
+BOOT_SECTION="${PP_BOOT_SECTION:-/sys/firmware/zp100/boot_section}"
+MEMINFO="${PP_MEMINFO:-/proc/meminfo}"
+APPS="${PP_APPS_DIR:-/apps}"
+TMP="${PP_FW_TMP:-/tmp}"
+MAX_TRIES="${PP_FW_MAX_TRIES:-3}"
+REBOOT="${PP_REBOOT_CMD:-reboot}"
+LOG="${PP_FW_LOG:-$APPS/firmware.log}"
+
+fail() { printf '{"ok":false,"error":"%s"%s}\n' "$1" "${2:-}"; exit 1; }
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null; }
+json_safe() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._+:/@~-'; }
+release() { json_safe "$(head -n 1 "$RELEASE_FILE" 2>/dev/null)"; }
+newer() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a != "" && a > b) }'; }
+state() { printf '%s\n' "$1" > "$STATE" 2>/dev/null; }
+
+# stage3ab when the kernel found both sections' partitions.
+layout() {
+	if grep -q '"KERNEL1"' "$PROC_MTD" 2>/dev/null && grep -q '"ROOT1"' "$PROC_MTD" 2>/dev/null; then
+		echo stage3ab
+	elif grep -q '"RECOVERY"' "$PROC_MTD" 2>/dev/null; then
+		echo stage3
+	else
+		echo unknown
+	fi
+}
+
+running() {
+	s=$(head -n 1 "$BOOT_SECTION" 2>/dev/null)
+	# A kernel without the boot_section attribute: zp100-ota's own detection.
+	[ -n "$s" ] || [ "$(layout)" != stage3ab ] ||
+		s=$(ota --json status 2>/dev/null | sed -n 's/.*"active":\([01]\),.*/\1/p' | head -n 1)
+	case "$s" in 0|1) echo "$s" ;; *) echo "" ;; esac
+}
+
+section_release() { json_safe "$(awk -v s="$1" '$1 == s { print $2; exit }' "$SECTIONS" 2>/dev/null)"; }
+
+set_section_release() {
+	mkdir -p "$(dirname "$SECTIONS")"
+	{ awk -v s="$1" '$1 != s' "$SECTIONS" 2>/dev/null; echo "$1 $2"; } > "$SECTIONS.tmp" &&
+		mv -f "$SECTIONS.tmp" "$SECTIONS" && sync
+}
+
+trial_val() { sed -n "s/^$1=//p" "$TRIAL" 2>/dev/null | head -n 1; }
+
+# sec_info STATUS_JSON N -> "true|false GEN" for section N of zp100-ota --json status
+sec_info() {
+	printf '%s' "$1" | sed -n "s/.*{\"id\":$2,\"valid\":\([a-z]*\),\"gen\":\([0-9]*\).*/\1 \2/p" | head -n 1
+}
+
+ota() { # shellcheck disable=SC2086
+	"$OTA" $OTA_ARGS "$@"
+}
+
+cmd_status() {
+	lay=$(layout) run=$(running) rel=$(release)
+	# The running section's release is the image's own.
+	[ -n "$run" ] && [ "$(section_release "$run")" != "$rel" ] && [ -n "$rel" ] && set_section_release "$run" "$rel"
+	ab=false; [ "$lay" = stage3ab ] && ab=true
+	printf '{"ok":true,"layout":"%s","ab":%s,"running":%s,"release":"%s"' "$lay" "$ab" "${run:-null}" "$rel"
+	if [ "$ab" = true ]; then
+		st=$(ota --json status 2>/dev/null)
+		rp=false; printf '%s' "$st" | grep -q '"reboot_pending":true' && rp=true
+		printf ',"reboot_pending":%s,"sections":[' "$rp"
+		sep=""
+		for s in 0 1; do
+			set -- $(sec_info "$st" "$s")
+			valid=${1:-false} gen=${2:-0}
+			r=""; [ "$valid" = true ] && r=$(section_release "$s")
+			printf '%s{"section":%s,"valid":%s,"gen":%s,"release":"%s"}' "$sep" "$s" "$valid" "${gen:-0}" "$r"
+			sep=","
+		done
+		printf ']'
+	fi
+	if [ -s "$TRIAL" ]; then
+		printf ',"trial":{"section":%s,"release":"%s","boots":%s}' "$(trial_val section | tr -cd 0-9)" \
+			"$(json_safe "$(trial_val release)")" "$(trial_val boots | tr -cd 0-9)"
+	fi
+	printf ',"state":"%s"}\n' "$(json_safe "$(head -n 1 "$STATE" 2>/dev/null)")"
+}
+
+base() {
+	b=$("$PP_APP" repo 2>/dev/null | sed -n 's/.*"base":"\([^"]*\)".*/\1/p')
+	[ -n "$b" ] || fail bad_repo
+	printf '%s\n' "$b"
+}
+
+# fetch URL OUT MAX, or a JSON error
+fetch() {
+	"$FETCH" --max "$3" "$1" "$2" 2>"$TMP/pp-firmware.fetch.err"
+	rc=$?
+	[ "$rc" = 0 ] && { rm -f "$TMP/pp-firmware.fetch.err"; return 0; }
+	why=$(head -n 1 "$TMP/pp-firmware.fetch.err" 2>/dev/null | tr -d '"\\' | cut -c1-160)
+	rm -f "$TMP/pp-firmware.fetch.err" "$2"
+	state "failed"
+	case "$rc" in
+		8) fail clock_not_set ;;
+		4) fail certificate_rejected ",\"detail\":\"$why\"" ;;
+		5) fail not_found ",\"detail\":\"$why\"" ;;
+		6) fail too_large ;;
+		*) fail fetch_failed ",\"detail\":\"$why\"" ;;
+	esac
+}
+
+# Reads the repository's release.txt and SHA256SUMS into r_rel k_size r_size k_sha r_sha.
+get_index() {
+	b=$(base)
+	fetch "$b/images/release.txt" "$TMP/pp-fw-release.txt" 4096
+	fetch "$b/images/SHA256SUMS" "$TMP/pp-fw-sums.txt" 4096
+	r_rel=$(json_safe "$(sed -n 's/^release=//p' "$TMP/pp-fw-release.txt" | head -n 1)")
+	k_size=$(sed -n 's/^kernel=zp100-uart-kernel.bin \([0-9]*\) bytes.*/\1/p' "$TMP/pp-fw-release.txt" | head -n 1)
+	r_size=$(sed -n 's/^rootfs=zp100-uart-rootfs.bin \([0-9]*\) bytes.*/\1/p' "$TMP/pp-fw-release.txt" | head -n 1)
+	k_sha=$(awk '$2 == "zp100-uart-kernel.bin" { print $1; exit }' "$TMP/pp-fw-sums.txt")
+	r_sha=$(awk '$2 == "zp100-uart-rootfs.bin" { print $1; exit }' "$TMP/pp-fw-sums.txt")
+	rm -f "$TMP/pp-fw-release.txt" "$TMP/pp-fw-sums.txt"
+	[ -n "$r_rel" ] && [ -n "$k_size" ] && [ -n "$r_size" ] || fail bad_index
+	case "$k_sha$r_sha" in *[!0-9a-f]*|'') fail bad_index ;; esac
+	[ ${#k_sha} = 64 ] && [ ${#r_sha} = 64 ] || fail bad_index
+	# A kernel slot holds 1572352 bytes and a root slot 6290944 (zp100-layout.conf).
+	[ "$k_size" -gt 0 ] && [ "$k_size" -le 1572352 ] && [ "$r_size" -gt 0 ] && [ "$r_size" -le 6290944 ] ||
+		fail too_large
+}
+
+cmd_check() {
+	get_index
+	n=false; newer "$r_rel" "$(release)" && n=true
+	printf '{"ok":true,"layout":"%s","release":"%s","available":"%s","newer":%s,"size":%s}\n' \
+		"$(layout)" "$(release)" "$r_rel" "$n" $((k_size + r_size))
+}
+
+# A directory with room for NEED bytes: RAM (/tmp) when enough is free, else /apps.
+download_dir() {
+	need_kb=$(( ($1 + 1023) / 1024 + 1024 ))
+	avail=$(awk '/^MemAvailable:/ { print $2; exit }' "$MEMINFO" 2>/dev/null)
+	# Keep 6 MiB of RAM for the players while the update runs.
+	if [ -n "$avail" ] && [ $((avail - 6144)) -ge "$need_kb" ]; then
+		echo "$TMP/pp-fw"
+		return 0
+	fi
+	free=$(df -k "$APPS" 2>/dev/null | awk 'NR==2 { print $4 }')
+	if [ -n "$free" ] && [ "$free" -ge "$need_kb" ]; then
+		echo "$APPS/.pp-fw"
+		return 0
+	fi
+	return 1
+}
+
+cmd_update() {
+	no_reboot=$1
+	[ "$(layout)" = stage3ab ] || fail needs_ab_layout
+	run=$(running)
+	[ -n "$run" ] || fail unknown_section
+	mkdir -p "$RUN_DIR"
+	mkdir "$RUN_DIR/pp-firmware.lock" 2>/dev/null || fail busy
+	trap 'rmdir "$RUN_DIR/pp-firmware.lock" 2>/dev/null; [ -n "${DL:-}" ] && rm -rf "$DL"' EXIT
+	state "checking"
+	get_index
+	newer "$r_rel" "$(release)" || { state ""; fail not_newer ",\"available\":\"$r_rel\""; }
+	DL=$(download_dir $((k_size + r_size))) || { state "failed"; fail no_space; }
+	rm -rf "$DL"; mkdir -p "$DL" || fail write_failed
+	b=$(base)
+	state "downloading"
+	log "update $r_rel: downloading to $DL"
+	fetch "$b/images/zp100-uart-rootfs.bin" "$DL/rootfs" "$r_size"
+	fetch "$b/images/zp100-uart-kernel.bin" "$DL/kernel" "$k_size"
+	state "verifying"
+	[ "$(wc -c < "$DL/rootfs" | tr -d ' ')" = "$r_size" ] && [ "$(sha256sum "$DL/rootfs" | cut -d' ' -f1)" = "$r_sha" ] &&
+	[ "$(wc -c < "$DL/kernel" | tr -d ' ')" = "$k_size" ] && [ "$(sha256sum "$DL/kernel" | cut -d' ' -f1)" = "$k_sha" ] ||
+		{ state "failed"; log "update $r_rel: checksum mismatch"; fail checksum_mismatch; }
+	target=$((1 - run))
+	state "writing section $target"
+	log "update $r_rel: writing section $target (running $run)"
+	# zp100-ota bundle: "ZP100OTA" + u32le(header length) + header + ROOT + KERNEL. The parts
+	# are verified above, so zp100-ota may stream them (TMPDIR has no room to stage a copy;
+	# it checks both SHA-256s again before the commit page).
+	hdr=$(printf 'format=1\nhw=rincon-zp100\nlayout=stage3ab\nversion=%s\nroot_len=%s\nroot_sha256=%s\nkernel_len=%s\nkernel_sha256=%s\n' \
+		"$r_rel" "$r_size" "$r_sha" "$k_size" "$k_sha")
+	len=$(( ${#hdr} + 1 ))
+	out=$( { printf 'ZP100OTA'
+		printf "\\$(printf '%03o' $((len & 255)))\\$(printf '%03o' $(((len >> 8) & 255)))\\000\\000"
+		printf '%s\n' "$hdr"
+		cat "$DL/rootfs" "$DL/kernel"; } | TMPDIR="$DL" ota --json flash - 2>&1 )
+	rc=$?
+	rm -rf "$DL"; DL=""
+	if [ "$rc" != 0 ]; then
+		state "failed"
+		log "update $r_rel: zp100-ota failed rc=$rc: $(printf '%s' "$out" | tail -n 1)"
+		fail write_failed ",\"rc\":$rc"
+	fi
+	gen=$(printf '%s' "$out" | sed -n 's/.*"g_next":\([0-9]*\).*/\1/p' | tail -n 1)
+	set_section_release "$target" "$r_rel"
+	printf 'section=%s\nrelease=%s\nfrom=%s\nfrom_release=%s\nboots=0\n' "$target" "$r_rel" "$run" "$(release)" > "$TRIAL.tmp" &&
+		mv -f "$TRIAL.tmp" "$TRIAL" && sync
+	log "update $r_rel: section $target committed at generation ${gen:-?}; rebooting into it on trial"
+	state "rebooting"
+	printf '{"ok":true,"release":"%s","section":%s,"gen":%s,"reboot":%s}\n' "$r_rel" "$target" "${gen:-0}" \
+		"$([ "$no_reboot" = 1 ] && echo false || echo true)"
+	[ "$no_reboot" = 1 ] || { sleep 2; $REBOOT; }
+}
+
+cmd_rollback() {
+	[ "$(layout)" = stage3ab ] || fail needs_ab_layout
+	run=$(running)
+	[ -n "$run" ] || fail unknown_section
+	other=$((1 - run))
+	set -- $(sec_info "$(ota --json status 2>/dev/null)" "$other")
+	[ "${1:-}" = true ] || fail no_previous
+	mkdir -p "$RUN_DIR"
+	mkdir "$RUN_DIR/pp-firmware.lock" 2>/dev/null || fail busy
+	trap 'rmdir "$RUN_DIR/pp-firmware.lock" 2>/dev/null' EXIT
+	state "switching to section $other"
+	log "rollback: making section $other ($(section_release "$other")) boot instead of $run ($(release))"
+	ota --json rollback > "$RUN_DIR/pp-firmware.ota.out" 2>&1 || {
+		rc=$?; state "failed"; log "rollback failed rc=$rc"; fail rollback_failed ",\"rc\":$rc"; }
+	rm -f "$TRIAL"; sync
+	state "rebooting"
+	printf '{"ok":true,"section":%s,"release":"%s"}\n' "$other" "$(section_release "$other")"
+	[ "${1:-}" = 1 ] || { sleep 2; $REBOOT; }
+}
+
+# Called once per boot by S96fwhealth.
+cmd_boot_check() {
+	[ -s "$TRIAL" ] || { echo "no trial"; return 0; }
+	t=$(trial_val section) run=$(running)
+	if [ -n "$run" ] && [ "$run" != "$t" ]; then
+		# Rincon did not take the new section (or a rollback happened): nothing to try.
+		log "trial: section $t ($(trial_val release)) did not boot; running section $run"
+		rm -f "$TRIAL"; sync
+		echo "trial section did not boot"
+		return 0
+	fi
+	n=$(( $(trial_val boots | tr -cd 0-9) + 1 ))
+	sed "s/^boots=.*/boots=$n/" "$TRIAL" > "$TRIAL.tmp" && mv -f "$TRIAL.tmp" "$TRIAL" && sync
+	if [ "$n" -gt "$MAX_TRIES" ]; then
+		log "trial: $(trial_val release) rebooted $((n - 1)) times without settling; rolling back"
+		echo "rolling back"
+		cmd_rollback
+		return 0
+	fi
+	echo "trial boot $n of $MAX_TRIES"
+}
+
+cmd_confirm() {
+	[ -s "$TRIAL" ] || { echo '{"ok":true,"trial":false}'; return 0; }
+	log "trial: $(trial_val release) on section $(trial_val section) is healthy; update kept"
+	rm -f "$TRIAL"; sync
+	echo '{"ok":true,"trial":false}'
+}
+
+case "${1:-}" in
+	status) cmd_status ;;
+	check) cmd_check ;;
+	update) cmd_update "$([ "${2:-}" = --no-reboot ] && echo 1)" ;;
+	rollback) cmd_rollback "$([ "${2:-}" = --no-reboot ] && echo 1)" ;;
+	boot-check) cmd_boot_check ;;
+	confirm) cmd_confirm ;;
+	*) echo "usage: pp-firmware status | check | update [--no-reboot] | rollback [--no-reboot] | boot-check | confirm" >&2; exit 2 ;;
+esac

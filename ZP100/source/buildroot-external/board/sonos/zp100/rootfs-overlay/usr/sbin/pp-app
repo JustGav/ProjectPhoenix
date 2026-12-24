@@ -21,6 +21,18 @@
 #                            empty goes back to the default
 # pp-app check               fetch the index; JSON: installed and available versions
 # pp-app update NAME         download NAME from the index, check it, install it
+# pp-app auto                JSON: whether apps update themselves at startup
+# pp-app set-auto 0|1        turn that off or on (default on)
+# pp-app autoupdate          install every app the index has from a newer image release
+#
+# Versions (0.1.0+HASH) do not sort, so "newer" goes by image release: the index names
+# the release its apps were built for (image=), each installed app records the release
+# it came from (third field of NAME.version), and factory copies come from the running
+# image (/etc/pp-release). Releases are YYYY.MM.DD-HHMM and sort as text. Automatic
+# updates never install an app from an older or equal release, so a unit running a newer
+# image than the repository keeps its own apps. An uploaded copy from an older release
+# than the running image (left over from before a firmware install) is dropped for the
+# image's own copy, unless the repository has a newer one still.
 APPS="${PP_APPS_DIR:-/apps}"
 INIT_DIR="${PP_INIT_DIR:-/etc/init.d}"
 RUN_DIR="${PP_RUN_DIR:-/var/run}"
@@ -30,6 +42,7 @@ MAX_BYTES="${PP_APP_MAX_BYTES:-4194304}"
 APPS_LIST="zp100-sendspin zp100-cast zp100-airplay zp100-sonos zp100d"
 SETTINGS="${PP_SETTINGS:-/jffs/pp-settings}"
 REPO_CONF="${PP_APPS_REPO_CONF:-$SETTINGS/apps-repo}"
+AUTO_CONF="${PP_APPS_AUTO_CONF:-$SETTINGS/apps-auto}"
 DEFAULT_REPO="JustGav/ProjectPhoenix"
 FACTORY_VERSIONS="${PP_FACTORY_VERSIONS:-/etc/pp-apps.versions}"
 RELEASE_FILE="${PP_RELEASE_FILE:-/etc/pp-release}"
@@ -138,6 +151,22 @@ json_safe() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._+:/@~-'; }
 
 release() { json_safe "$(head -n 1 "$RELEASE_FILE" 2>/dev/null)"; }
 
+# The image release the running copy of NAME came from: the third field of an uploaded
+# copy's NAME.version (empty for uploads made before it was recorded), else the image.
+installed_rel() {
+	app_info "$1"
+	if [ -x "$active" ]; then
+		json_safe "$(awk '{ print $3; exit }' "$active.version" 2>/dev/null)"
+	else
+		release
+	fi
+}
+
+# newer A B: release A sorts after release B (an empty B counts as oldest).
+newer() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a != "" && a > b) }'; }
+
+auto_on() { [ "$(head -c 1 "$AUTO_CONF" 2>/dev/null)" != 0 ]; }
+
 # ---- repository ----
 repo_value() {
 	v=$(head -n 1 "$REPO_CONF" 2>/dev/null | tr -d '\r')
@@ -232,18 +261,20 @@ index_entry() {
 cmd_check() {
 	get_index
 	img=$(json_safe "$(sed -n 's/^image=//p' "$idx" | head -n 1)")
-	printf '{"ok":true,"repo":"%s","image":"%s","release":"%s","apps":[' \
-		"$(json_safe "$(repo_value)")" "$img" "$(release)"
+	a=false; auto_on && a=true
+	printf '{"ok":true,"repo":"%s","image":"%s","release":"%s","auto":%s,"apps":[' \
+		"$(json_safe "$(repo_value)")" "$img" "$(release)" "$a"
 	sep=""
 	for n in $APPS_LIST; do
 		set -- $(installed_ver "$n")
 		iv=$(json_safe "${1:-}") is=${2:-}
 		if index_entry "$n"; then
 			u=false; [ "$i_sha" != "$is" ] && u=true
-			printf '%s{"name":"%s","installed":"%s","available":"%s","size":%s,"update":%s}' \
-				"$sep" "$n" "$iv" "$i_ver" "$i_size" "$u"
+			nw=false; [ "$u" = true ] && newer "$img" "$(installed_rel "$n")" && nw=true
+			printf '%s{"name":"%s","installed":"%s","available":"%s","size":%s,"update":%s,"newer":%s}' \
+				"$sep" "$n" "$iv" "$i_ver" "$i_size" "$u" "$nw"
 		else
-			printf '%s{"name":"%s","installed":"%s","available":"","size":0,"update":false}' "$sep" "$n" "$iv"
+			printf '%s{"name":"%s","installed":"%s","available":"","size":0,"update":false,"newer":false}' "$sep" "$n" "$iv"
 		fi
 		sep=","
 	done
@@ -257,6 +288,7 @@ cmd_update() {
 	partition_ok || fail no_apps_partition
 	get_index
 	index_entry "$name" || { rm -f "$idx"; fail not_in_index; }
+	img=$(json_safe "$(sed -n 's/^image=//p' "$idx" | head -n 1)")
 	rm -f "$idx"
 	[ "$i_size" -gt 0 ] && [ "$i_size" -le "$MAX_BYTES" ] || fail bad_size
 	dl="$DL_DIR/pp-app-dl.$name"
@@ -265,8 +297,8 @@ cmd_update() {
 	fetch "$base/apps/$i_path" "$dl" "$MAX_BYTES"
 	[ "$(wc -c < "$dl" | tr -d ' ')" = "$i_size" ] || fail checksum_mismatch
 	[ "$(sha_of "$dl")" = "$i_sha" ] || fail checksum_mismatch
-	log "downloaded $name $i_ver from $base"
-	cmd_install "$name" "$dl" "$i_ver"
+	log "downloaded $name $i_ver ($img) from $base"
+	cmd_install "$name" "$dl" "$i_ver" "$img"
 }
 
 # The download happens before cmd_install takes the lock; refuse early if busy.
@@ -281,8 +313,9 @@ cmd_list() {
 	if [ "$part" = true ]; then
 		free=$(df -k "$APPS" 2>/dev/null | awk 'NR==2 {print $4}')
 	fi
-	printf '{"ok":true,"partition":%s,"free_kb":%s,"repo":"%s","release":"%s","apps":[' \
-		"$part" "${free:-0}" "$(json_safe "$(repo_value)")" "$(release)"
+	a=false; auto_on && a=true
+	printf '{"ok":true,"partition":%s,"free_kb":%s,"repo":"%s","release":"%s","auto":%s,"apps":[' \
+		"$part" "${free:-0}" "$(json_safe "$(repo_value)")" "$(release)" "$a"
 	sep=""
 	for n in $APPS_LIST; do
 		printf '%s' "$sep"; json_app "$n"; sep=","
@@ -291,7 +324,9 @@ cmd_list() {
 }
 
 cmd_install() {
-	name=$1 file=$2 ver=$(json_safe "${3:-custom}")
+	name=$1 file=$2 ver=$(json_safe "${3:-custom}") rel=$(json_safe "${4:-}")
+	# A manual upload counts as built for the running image.
+	[ -n "$rel" ] || rel=$(release)
 	[ -n "$ver" ] || ver=custom
 	app_info "$name" || fail unknown_app
 	[ -r "$file" ] || fail no_file
@@ -312,7 +347,7 @@ cmd_install() {
 		mv -f "$active" "$prev" && had=1
 		mv -f "$active.version" "$prev.version" 2>/dev/null || rm -f "$prev.version"
 	fi
-	mv -f "$new" "$active" && printf '%s %s\n' "$ver" "$sha" > "$active.version" && sync
+	mv -f "$new" "$active" && printf '%s %s %s\n' "$ver" "$sha" "$rel" > "$active.version" && sync
 	if start_checked; then
 		log "installed $name $ver sha256=$sha ($state)"
 		printf '{"ok":true,"name":"%s","version":"%s","sha256":"%s","state":"%s"}\n' "$name" "$ver" "$sha" "$state"
@@ -348,8 +383,69 @@ cmd_reset() {
 	printf '{"ok":true,"name":"%s","state":"%s"}\n' "$name" "$state"
 }
 
+cmd_auto() {
+	a=false; auto_on && a=true
+	printf '{"ok":true,"auto":%s}\n' "$a"
+}
+
+cmd_set_auto() {
+	case "$1" in 0|1) ;; *) fail bad_value ;; esac
+	mkdir -p "$(dirname "$AUTO_CONF")" || fail write_failed
+	printf '%s\n' "$1" > "$AUTO_CONF.tmp" && mv -f "$AUTO_CONF.tmp" "$AUTO_CONF" && sync || fail write_failed
+	log "automatic updates $( [ "$1" = 1 ] && echo on || echo off)"
+	cmd_auto
+}
+
+# Install each app the index has from a newer image release than the running copy's.
+# Each goes through update (download, size and SHA-256 check, stop, swap, start,
+# health check, roll back if it does not stay up). Prints one JSON line per app.
+cmd_autoupdate() {
+	auto_on || { printf '{"ok":true,"auto":false,"updated":[]}\n'; return 0; }
+	partition_ok || fail no_apps_partition
+	get_index
+	img=$(json_safe "$(sed -n 's/^image=//p' "$idx" | head -n 1)")
+	todo="" stale="" cur=$(release)
+	for n in $APPS_LIST; do
+		app_info "$n"
+		old=false
+		[ -x "$active" ] && newer "$cur" "$(installed_rel "$n")" && old=true
+		if index_entry "$n"; then
+			set -- $(installed_ver "$n")
+			if [ "$i_sha" != "${2:-}" ] && newer "$img" "$(installed_rel "$n")" &&
+				{ [ "$old" = false ] || newer "$img" "$cur"; }; then
+				todo="$todo $n"
+				continue
+			fi
+		fi
+		[ "$old" = true ] && stale="$stale $n"
+	done
+	rm -f "$idx"
+	[ -n "$todo$stale" ] || log "automatic update: nothing newer than the running apps in $img"
+	printf '{"ok":true,"auto":true,"image":"%s","reset":[' "$img"
+	sep=""
+	for n in $stale; do
+		r=$( "$0" reset "$n" 2>/dev/null )
+		log "automatic update $n: uploaded copy older than the image $cur, back to the factory copy: $r"
+		printf '%s"%s"' "$sep" "$n"
+		sep=","
+	done
+	printf '],"updated":['
+	sep=""
+	for n in $todo; do
+		# update exits on failure: run each in a subshell so one bad app does not stop the rest.
+		r=$( "$0" update "$n" 2>/dev/null )
+		log "automatic update $n: $r"
+		printf '%s{"name":"%s","result":%s}' "$sep" "$n" "${r:-{\"ok\":false\}}"
+		sep=","
+	done
+	printf ']}\n'
+}
+
 case "${1:-}" in
 	list) cmd_list ;;
+	auto) cmd_auto ;;
+	set-auto) [ $# -eq 2 ] || fail usage; cmd_set_auto "$2" ;;
+	autoupdate) cmd_autoupdate ;;
 	path) app_info "${2:-}" || fail unknown_app
 		if [ -x "$active" ]; then say "$active"; else say "$factory"; fi ;;
 	install) [ $# -eq 3 ] || [ $# -eq 4 ] || fail usage; cmd_install "$2" "$3" "${4:-}" ;;
@@ -358,5 +454,5 @@ case "${1:-}" in
 	set-repo) [ $# -le 2 ] || fail usage; cmd_set_repo "${2:-}" ;;
 	check) cmd_check ;;
 	update) [ $# -eq 2 ] || fail usage; lock_free_update "$2" ;;
-	*) echo "usage: pp-app list | path NAME | install NAME FILE [VERSION] | reset NAME | repo | set-repo VALUE | check | update NAME" >&2; exit 2 ;;
+	*) echo "usage: pp-app list | path NAME | install NAME FILE [VERSION] | reset NAME | repo | set-repo VALUE | check | update NAME | auto | set-auto 0|1 | autoupdate" >&2; exit 2 ;;
 esac

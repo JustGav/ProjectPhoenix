@@ -1,0 +1,51 @@
+#!/bin/sh
+# /etc/init.d/S80appupdate - at startup, install app updates from a newer image release.
+#
+# Runs "pp-app autoupdate" in the background once the players have started, so boot is
+# never held up. HTTPS needs the network and a clock set by NTP, so it retries every
+# 30 s for up to 10 minutes while the fetch fails for those reasons. pp-app only installs
+# an app the repository index has from a newer image release than the running copy, and
+# rolls back any app that does not stay up. Off when /jffs/pp-settings/apps-auto is 0
+# (the dashboard Apps card). Results go to /apps/update.log.
+
+PP_APP="${PP_APP_BIN:-/usr/sbin/pp-app}"
+AUTO_CONF="${PP_APPS_AUTO_CONF:-/jffs/pp-settings/apps-auto}"
+PIDFILE=/var/run/pp-appupdate.pid
+
+start() {
+	printf "Starting app auto-update: "
+	if [ "$(head -c 1 "$AUTO_CONF" 2>/dev/null)" = 0 ]; then
+		echo "off"
+		return 0
+	fi
+	(
+		sleep 30
+		i=0
+		while [ $i -lt 20 ]; do
+			out=$(nice -n 10 "$PP_APP" autoupdate 2>/dev/null)
+			case "$out" in
+				*'"error":"clock_not_set"'*|*'"error":"fetch_failed"'*|*'"error":"busy"'*) ;;
+				*) break ;;
+			esac
+			i=$((i + 1))
+			sleep 30
+		done
+		rm -f "$PIDFILE"
+	) </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	echo "OK (in the background)"
+}
+
+stop() {
+	printf "Stopping app auto-update: "
+	[ -s "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
+	rm -f "$PIDFILE"
+	echo "OK"
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

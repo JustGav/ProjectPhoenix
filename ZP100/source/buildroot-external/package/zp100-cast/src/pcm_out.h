@@ -7,8 +7,10 @@
  *
  *  - "auto" means /dev/dsp_dev when the DSP driver is loaded, else "null".
  *  - A character device (the DSP) takes 44.1 kHz s16le stereo only, so input
- *    of any other rate, width or channel count is converted here (4-point
- *    Hermite resampler, float; the SH7751R has a single-precision FPU). The
+ *    of any other rate, width or channel count is converted here. Rates go
+ *    through a Kaiser-windowed sinc filter (polyphase, float; the SH7751R
+ *    has an FPU): flat to 20 kHz, aliases and images below about -90 dB,
+ *    about 0.75 ms of delay. 44.1 kHz input is passed through untouched. The
  *    device blocks while its buffer is full, so callers must not add their
  *    own real-time pacing on top (pcm_out_paced() tells them).
  *  - Files and FIFOs get the input bytes unchanged, as before.
@@ -33,15 +35,20 @@
 #define PCM_OUT_DSP_DEV "/dev/dsp_dev"
 #define PCM_OUT_RATE 44100u
 #define PCM_OUT_FLUSH_IOCTL _IO('Z', 2) /* zp100_dsp.h ZP100_DSP_FLUSH */
+#define PCM_OUT_BUF 640		/* input frames kept; enough for 384 kHz input */
+#define PCM_OUT_MAX_RATE 384000u
+#define PCM_OUT_KW 32		/* filter half-width, in periods of the lower rate */
+#define PCM_OUT_PHASES_MAX 2048	/* odd rates: output instants rounded to 1/2048 frame */
 
 struct pcm_out {
 	int fd;
 	int convert;		/* 1: device sink, convert to 44.1k s16 stereo */
 	uint32_t rate;		/* input rate the resampler state belongs to */
-	float step;		/* input frames per output frame */
-	float frac;		/* position between hist[1] and hist[2] */
-	float hist[4][2];	/* last four input frames */
-	unsigned int primed;	/* input frames seen, up to 4 */
+	const float *taps;	/* [nphase][stride] filter, from pcm_out_filter() */
+	unsigned int nphase, inc, half, stride, phase;	/* output k sits at input k*inc/nphase */
+	unsigned int rel;	/* index in bl/br of the input frame at or before the next output */
+	unsigned int nbuf;	/* frames in bl/br */
+	float bl[PCM_OUT_BUF + 4], br[PCM_OUT_BUF + 4];	/* recent input, left and right */
 	uint8_t carry[16];	/* partial input frame from the last write */
 	unsigned int ncarry;
 	uint64_t frames_out;
@@ -189,14 +196,144 @@ static inline int16_t pcm_out_clip(float v)
 	return (int16_t)(v < 0 ? v - 0.5f : v + 0.5f);
 }
 
-static inline float pcm_out_hermite(const float *xm1, const float *x0, const float *x1,
-				    const float *x2, int c, float t)
+/*
+ * Rate conversion filter. Kaiser-windowed sinc, cut off at half the lower of
+ * the two rates (R), half-width PCM_OUT_KW periods of R, beta 9 (about 90 dB
+ * stopband): with 44.1 kHz out, flat to 20 kHz, and anything that would fold
+ * back below 20 kHz is at least ~90 dB down. Built once per input rate as a
+ * polyphase table: output k sits at input position k*inc/nphase, and phase p
+ * holds the 2*half weights for the input frames around position p/nphase.
+ * No libm (the receivers do not link it): sin and I0 are computed here.
+ */
+static inline double pcm_out_sinpi(double x)	/* sin(pi x) */
 {
-	float c1 = 0.5f * (x1[c] - xm1[c]);
-	float c2 = xm1[c] - 2.5f * x0[c] + 2.0f * x1[c] - 0.5f * x2[c];
-	float c3 = 0.5f * (x2[c] - xm1[c]) + 1.5f * (x0[c] - x1[c]);
+	double y, y2, t, sum;
+	int k, neg = 0;
 
-	return ((c3 * t + c2) * t + c1) * t + x0[c];
+	x -= 2.0 * (double)(long)(x / 2.0);
+	if (x < 0) x += 2.0;
+	if (x >= 1.0) { x -= 1.0; neg = 1; }
+	if (x > 0.5) x = 1.0 - x;
+	y = 3.14159265358979323846 * x;
+	/* Stop before terms get tiny: the SH-4 FPU traps on denormals. */
+	if (y < 1e-6)
+		return neg ? -y : y;
+	y2 = y * y;
+	t = sum = y;
+	for (k = 1; k < 12; k++) {
+		t *= -y2 / ((2.0 * k) * (2.0 * k + 1.0));
+		sum += t;
+		if (t < 1e-17 && t > -1e-17)
+			break;
+	}
+	return neg ? -sum : sum;
+}
+
+static inline double pcm_out_i0(double x)	/* modified Bessel function I0 */
+{
+	double sum = 1.0, t = 1.0, q = x * x / 4.0;
+	int k;
+
+	for (k = 1; k < 60 && t > 1e-12 * sum && t > 1e-200; k++) {
+		t *= q / ((double)k * k);
+		sum += t;
+	}
+	return sum;
+}
+
+#define PCM_OUT_BETA 9.0
+
+/* x in periods of R; inv_i0b = 1 / I0(PCM_OUT_BETA). */
+static inline double pcm_out_kernel(double x, double inv_i0b)
+{
+	const double w = PCM_OUT_KW;
+	double r, s, q, z, prev;
+	int i;
+
+	if (x < 0) x = -x;
+	if (x >= w) return 0.0;
+	r = x / w;
+	s = x < 1e-9 ? 1.0 : pcm_out_sinpi(x) / (3.14159265358979323846 * x);
+	q = 1.0 - r * r;
+	if (q <= 0) return 0.0;
+	/* sqrt(q) without libm: Newton, stop once it settles */
+	z = 0.5 * (1.0 + q);
+	for (i = 0; i < 40; i++) {
+		prev = z;
+		z = 0.5 * (z + q / z);
+		if (prev - z < 1e-12 * z)
+			break;
+	}
+	return s * pcm_out_i0(PCM_OUT_BETA * z) * inv_i0b;
+}
+
+static inline unsigned int pcm_out_gcd(unsigned int a, unsigned int b)
+{
+	while (b) { unsigned int t = a % b; a = b; b = t; }
+	return a;
+}
+
+/* One table per input rate, cached for the life of the process (the receivers
+ * are single-threaded). Returns NULL if the rate is unsupported or out of memory. */
+static inline const float *pcm_out_filter(uint32_t rate, unsigned int *nphase,
+					   unsigned int *inc, unsigned int *half, unsigned int *stride)
+{
+	static struct { uint32_t rate; unsigned int nphase, inc, half, stride; float *taps; } cache[4];
+	static unsigned int next;
+	unsigned int i, g, L, M, H, S, p, j;
+	double R, scale, gain, inv_i0b;
+	float *t;
+
+	for (i = 0; i < 4; i++)
+		if (cache[i].taps && cache[i].rate == rate) {
+			*nphase = cache[i].nphase; *inc = cache[i].inc; *half = cache[i].half;
+			*stride = cache[i].stride;
+			return cache[i].taps;
+		}
+	if (rate == 0 || rate > PCM_OUT_MAX_RATE)
+		return NULL;
+	g = pcm_out_gcd(rate, PCM_OUT_RATE);
+	L = PCM_OUT_RATE / g;
+	M = rate / g;
+	if (L > PCM_OUT_PHASES_MAX) {
+		/* No small exact ratio: round the output instants to 1/2048 frame. */
+		L = PCM_OUT_PHASES_MAX;
+		M = (unsigned int)(((uint64_t)rate * L + PCM_OUT_RATE / 2) / PCM_OUT_RATE);
+	}
+	R = rate < PCM_OUT_RATE ? (double)rate : (double)PCM_OUT_RATE;
+	scale = R / (double)rate;	/* input frames -> periods of R */
+	gain = scale;
+	H = (unsigned int)((double)PCM_OUT_KW / scale) + 1;
+	if (2 * H + 2 > PCM_OUT_BUF)
+		return NULL;
+	S = (2 * H + 3) & ~3u;	/* rows padded with zero weights to a multiple of 4 */
+	t = (float *)calloc((size_t)L * S, sizeof(float));
+	if (t == NULL)
+		return NULL;
+	inv_i0b = 1.0 / pcm_out_i0(PCM_OUT_BETA);
+	for (p = 0; p < L; p++) {
+		/* Input frame j sits at offset (H-1-j) + p/L before the output instant. */
+		double sum = 0.0;
+
+		for (j = 0; j < 2 * H; j++) {
+			double d = ((double)H - 1.0 - (double)j) + (double)p / (double)L;
+			double w = gain * pcm_out_kernel(d * scale, inv_i0b);
+
+			if (w < 1e-20 && w > -1e-20)
+				w = 0.0;	/* no denormal floats in the audio path */
+			t[p * S + j] = (float)w;
+			sum += w;
+		}
+		/* Unity gain at DC for every phase (no ripple from the table). */
+		for (j = 0; j < 2 * H && sum > 0; j++)
+			t[p * S + j] = (float)(t[p * S + j] / sum);
+	}
+	i = next++ % 4;
+	free(cache[i].taps);
+	cache[i].rate = rate; cache[i].nphase = L; cache[i].inc = M; cache[i].half = H;
+	cache[i].stride = S; cache[i].taps = t;
+	*nphase = L; *inc = M; *half = H; *stride = S;
+	return t;
 }
 
 /*
@@ -219,10 +356,16 @@ static inline size_t pcm_out_convert(struct pcm_out *o, const uint8_t *in, size_
 	frames = bytes / bpf;
 	if (rate != o->rate) {
 		o->rate = rate;
-		o->step = (float)rate / (float)PCM_OUT_RATE;
-		o->frac = 0.0f;
-		o->primed = 0;
-		memset(o->hist, 0, sizeof(o->hist));
+		o->taps = NULL;
+		if (rate != PCM_OUT_RATE) {
+			o->taps = pcm_out_filter(rate, &o->nphase, &o->inc, &o->half, &o->stride);
+			/* Start with half a filter of silence before the first frame. */
+			o->phase = 0;
+			o->nbuf = o->taps ? o->half - 1 : 0;
+			o->rel = o->nbuf;
+			memset(o->bl, 0, sizeof(o->bl));
+			memset(o->br, 0, sizeof(o->br));
+		}
 	}
 	if (rate == PCM_OUT_RATE) {
 		/* Same rate: straight format conversion, no filter delay. */
@@ -237,33 +380,64 @@ static inline size_t pcm_out_convert(struct pcm_out *o, const uint8_t *in, size_
 		*used = i * bpf;
 		return n;
 	}
+	if (o->taps == NULL) {
+		*used = bytes;	/* unsupported rate: drop it */
+		return 0;
+	}
 	for (;;) {
-		/* Emit every output frame that falls between hist[1] and hist[2]. */
-		while (o->primed >= 4 && o->frac < 1.0f) {
+		/* Emit every output frame whose filter window is in the buffer:
+		 * frames rel-(half-1) .. rel+half. */
+		while (o->rel + o->half < o->nbuf) {
+			const float *w = o->taps + (size_t)o->phase * o->stride;
+			const float *xl = o->bl + (o->rel + 1 - o->half);
+			const float *xr = o->br + (o->rel + 1 - o->half);
+			float l0 = 0.0f, l1 = 0.0f, r0 = 0.0f, r1 = 0.0f;
+			unsigned int j;
+
 			if (n >= cap) {
 				*used = i * bpf;
 				return n;
 			}
-			out[2 * n] = pcm_out_clip(pcm_out_hermite(o->hist[0], o->hist[1], o->hist[2],
-								  o->hist[3], 0, o->frac));
-			out[2 * n + 1] = pcm_out_clip(pcm_out_hermite(o->hist[0], o->hist[1], o->hist[2],
-								      o->hist[3], 1, o->frac));
+			/* Four independent sums so each multiply-add need not wait
+			 * for the last; the padding weights are zero. */
+			for (j = 0; j < o->stride; j += 4) {
+				l0 += w[j] * xl[j];
+				r0 += w[j] * xr[j];
+				l1 += w[j + 1] * xl[j + 1];
+				r1 += w[j + 1] * xr[j + 1];
+				l0 += w[j + 2] * xl[j + 2];
+				r0 += w[j + 2] * xr[j + 2];
+				l1 += w[j + 3] * xl[j + 3];
+				r1 += w[j + 3] * xr[j + 3];
+			}
+			out[2 * n] = pcm_out_clip(l0 + l1);
+			out[2 * n + 1] = pcm_out_clip(r0 + r1);
 			n++;
-			o->frac += o->step;
+			/* No divide (the SH-4 has none): inc/nphase is at most ~9. */
+			o->phase += o->inc;
+			while (o->phase >= o->nphase) {
+				o->phase -= o->nphase;
+				o->rel++;
+			}
 		}
 		if (i >= frames)
 			break;
+		if (o->nbuf == PCM_OUT_BUF) {
+			/* Keep only what the next output still needs. */
+			unsigned int drop = o->rel + 1 - o->half;
+
+			memmove(o->bl, o->bl + drop, sizeof(o->bl[0]) * (o->nbuf - drop));
+			memmove(o->br, o->br + drop, sizeof(o->br[0]) * (o->nbuf - drop));
+			o->nbuf -= drop;
+			o->rel -= drop;
+		}
 		{
 			const uint8_t *f = in + i * bpf;
 
-			memmove(o->hist[0], o->hist[1], sizeof(o->hist[0]) * 3);
-			o->hist[3][0] = pcm_out_sample(f, bits);
-			o->hist[3][1] = channels > 1 ? pcm_out_sample(f + bps, bits) : o->hist[3][0];
+			o->bl[o->nbuf] = pcm_out_sample(f, bits);
+			o->br[o->nbuf] = channels > 1 ? pcm_out_sample(f + bps, bits) : o->bl[o->nbuf];
+			o->nbuf++;
 			i++;
-			if (o->primed < 4)
-				o->primed++;
-			else
-				o->frac -= 1.0f;
 		}
 	}
 	*used = i * bpf;

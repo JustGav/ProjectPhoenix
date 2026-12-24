@@ -1,0 +1,61 @@
+Expose the boot section the driver picked in /sys/firmware/zp100.
+
+boot_section (0 or 1) and boot_generation report the section this kernel
+chose by Rincon's rule (higher generation, section 0 on a tie) and took its
+rootfs from. zp100-ota reads them to know which section is running, so an
+A/B update (stage3ab layout) always writes the other one.
+
+--- a/drivers/mtd/nand/raw/nand_rincon.c	2026-12-23 20:08:59.715262452 +0000
++++ b/drivers/mtd/nand/raw/nand_rincon.c	2026-12-23 20:08:59.722641406 +0000
+@@ -118,6 +118,9 @@
+ static u8 zp100_nand_id[2];
+ static int zp100_nand_id_valid;
+ static struct kobject *zp100_fw_kobj;
++/* The section this kernel picked by Rincon's rule (and took its rootfs from). */
++static int zp100_boot_section = -1;
++static int zp100_boot_generation;
+ 
+ int zp100_mdp_copy_serial(u8 mac[6])
+ {
+@@ -156,7 +159,23 @@
+ 	return sysfs_emit(buf, "%02x:%02x\n", zp100_nand_id[0], zp100_nand_id[1]);
+ }
+ 
++static ssize_t boot_section_show(struct kobject *kobj, struct kobj_attribute *attr,
++				 char *buf)
++{
++	if (zp100_boot_section < 0)
++		return sysfs_emit(buf, "\n");
++	return sysfs_emit(buf, "%d\n", zp100_boot_section);
++}
++
++static ssize_t boot_generation_show(struct kobject *kobj, struct kobj_attribute *attr,
++				    char *buf)
++{
++	return sysfs_emit(buf, "%d\n", zp100_boot_generation);
++}
++
+ static struct kobj_attribute serial_attr = __ATTR_RO(serial);
++static struct kobj_attribute boot_section_attr = __ATTR_RO(boot_section);
++static struct kobj_attribute boot_generation_attr = __ATTR_RO(boot_generation);
+ static struct kobj_attribute submodel_attr = __ATTR_RO(submodel);
+ static struct kobj_attribute nand_id_attr = __ATTR_RO(nand_id);
+ 
+@@ -164,6 +183,8 @@
+ 	&serial_attr.attr,
+ 	&submodel_attr.attr,
+ 	&nand_id_attr.attr,
++	&boot_section_attr.attr,
++	&boot_generation_attr.attr,
+ 	NULL,
+ };
+ 
+@@ -797,6 +818,8 @@
+ 	start_idx = rincon_select_section(rn);
+ 	if (start_idx < 0)
+ 		return start_idx;
++	zp100_boot_section = rn->boot_section;
++	zp100_boot_generation = rn->boot_generation;
+ 	return rincon_register_root(rn, start_idx);
+ }
+ 

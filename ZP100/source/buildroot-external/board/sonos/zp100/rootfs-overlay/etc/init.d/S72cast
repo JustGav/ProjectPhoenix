@@ -7,7 +7,9 @@ DAEMON="${CAST_BIN:-/usr/bin/zp100-cast}"
 PIDFILE="${CAST_PIDFILE:-/var/run/zp100-cast.pid}"
 CONF="${CAST_CONF:-/jffs/pp-settings/cast.conf}"
 STATUS="${CAST_STATUS:-/var/run/zp100-cast.status}"
-LOG="${CAST_LOG:-/var/log/zp100-cast.log}"
+# No log by default: /var/log is in RAM and nothing trims it. Set
+# CAST_LOG=/var/log/zp100-cast.log to debug.
+LOG="${CAST_LOG:-/dev/null}"
 
 enabled=0
 

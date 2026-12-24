@@ -54,7 +54,8 @@ port=8927
 url=""
 # Like Cast, AirPlay and Sonos S1, SendSpin takes any server on the LAN unless set to 0.
 unpaired=1
-# Pairing with the 8-digit code is off until turned on from the dashboard.
+# Pairing is off until turned on from the dashboard. When on, each pairing attempt shows a
+# new six-digit code here, read from the player's status file.
 pairing=0
 enabled=1
 
@@ -96,16 +97,41 @@ emit_status() {
 	enabled_json=false
 	[ "$enabled" = "1" ] && enabled_json=true
 	pairing_json=false
-	code=""
-	if [ "$pairing" = "1" ]; then
-		pairing_json=true
-		# The daemon makes the code on its first start; show it only while pairing is on.
-		code=$(head -c 8 "$STATE_DIR/pairing_code" 2>/dev/null | tr -cd '0-9')
+	[ "$pairing" = "1" ] && pairing_json=true
+	pstate=off; code=""; pserver=""; preason=""; session=none; sname=""
+	if [ "$running" = true ] && [ -r "$STATUS" ]; then
+		pstate=$(status_val pairing_state); code=$(status_val pairing_code | tr -cd '0-9')
+		pserver=$(status_val pairing_server); preason=$(status_val pairing_reason)
+		session=$(status_val session); sname=$(status_val server_name)
 	fi
+	[ -n "$pstate" ] || pstate=off
+	[ -n "$session" ] || session=none
 	hdr "200 OK"
-	printf '{"ok":true,"installed":%s,"running":%s,"playing":%s,"enabled":%s,"name":"%s","port":%s,"url":"%s","unpaired":%s,"pairing":%s,"pairing_code":"%s"}\n' \
+	printf '{"ok":true,"installed":%s,"running":%s,"playing":%s,"enabled":%s,"name":"%s","port":%s,"url":"%s","unpaired":%s,"pairing":%s,"pairing_state":"%s","pairing_code":"%s","pairing_server":"%s","pairing_reason":"%s","session":"%s","server_name":"%s","paired_count":%s,"paired_name":"%s"}\n' \
 		"$installed" "$running" "$playing" "$enabled_json" "$(json_esc "$name")" "$(json_esc "$port")" \
-		"$(json_esc "$url")" "$unpaired_json" "$pairing_json" "$code"
+		"$(json_esc "$url")" "$unpaired_json" "$pairing_json" "$(json_esc "$pstate")" "$code" \
+		"$(json_esc "$pserver")" "$(json_esc "$preason")" "$(json_esc "$session")" "$(json_esc "$sname")" \
+		"$(paired_count)" "$(json_esc "$(head -c 64 "$STATE_DIR/paired_name" 2>/dev/null)")"
+}
+
+status_val() { sed -n "s/^$1=//p" "$STATUS" 2>/dev/null | head -n 1; }
+
+# Stored pairing records: rec_0, rec_1... (64 bytes each, all zero when the slot is free).
+paired_count() {
+	n=0
+	for f in "$STATE_DIR"/rec_[0-9]*; do
+		[ -f "$f" ] || continue
+		[ -n "$(tr -d '\000' < "$f" | head -c 1)" ] && n=$((n + 1))
+	done
+	echo "$n"
+}
+
+restart_player() {
+	[ -x "$INIT" ] || return 0
+	"$INIT" stop >/dev/null 2>&1
+	i=0
+	while player_running && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+	"$INIT" start >/dev/null 2>&1
 }
 
 valid_name() {
@@ -133,6 +159,21 @@ POST)
 	check_origin || fail "403 Forbidden" "origin_check_failed"
 	read_form
 	load_conf
+	# new_code=1: end the attempt in progress (and any lock-out after wrong codes); the
+	# server's next attempt gets a fresh code. forget=1: drop every stored pairing.
+	if has_field new_code || has_field forget; then
+		if has_field forget; then
+			"$INIT" stop >/dev/null 2>&1
+			i=0
+			while player_running && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+			rm -f "$STATE_DIR"/rec_[0-9]* "$STATE_DIR"/rec_order "$STATE_DIR"/paired_name
+			[ "$enabled" = "1" ] && "$INIT" start >/dev/null 2>&1
+		elif [ "$enabled" = "1" ]; then
+			restart_player
+		fi
+		emit_status
+		exit 0
+	fi
 	name_in=$(form_val name)
 	port_in=$(form_val port)
 	url_in=$(form_val url)

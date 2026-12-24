@@ -6,7 +6,9 @@ DAEMON="${SENDSPIN_BIN:-/usr/bin/zp100-sendspin}"
 [ -z "${SENDSPIN_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100-sendspin" ] && DAEMON="${PP_APPS_DIR:-/apps}/bin/zp100-sendspin"
 PIDFILE=/var/run/zp100-sendspin.pid
 CONF="${SENDSPIN_CONF:-/jffs/pp-settings/sendspin.conf}"
-LOG=/var/log/zp100-sendspin.log
+# No log by default: it lived in RAM and grew without limit. Set
+# SENDSPIN_LOG=/var/log/zp100-sendspin.log to debug.
+LOG="${SENDSPIN_LOG:-/dev/null}"
 MDNS_DIR="${SENDSPIN_MDNS_DIR:-/run/mdns.d}"
 MDNS="$MDNS_DIR/sendspin.service"
 

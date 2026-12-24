@@ -8,6 +8,7 @@
 # POST ?app=NAME&action=update          -> download NAME from the repository, then as upload
 # POST ?app=NAME&action=reset           -> back to the factory copy in the read-only root
 # POST ?action=repo  (form body repo=owner/name[@branch] or https://...; empty = default)
+# POST ?action=auto  (form body auto=0|1)  -> apps update themselves at startup, or not
 PP_APP="${PP_APP_BIN:-/usr/sbin/pp-app}"
 TMP_DIR="${PP_APP_TMP:-/tmp}"
 MAX_BYTES="${PP_APP_MAX_BYTES:-4194304}"
@@ -64,6 +65,16 @@ GET)
 	;;
 POST)
 	check_origin || fail "403 Forbidden" "origin_check_failed"
+	if [ "$(query_val action)" = auto ]; then
+		n="${CONTENT_LENGTH:-0}"
+		case "$n" in ''|*[!0-9]*) n=0 ;; esac
+		[ "$n" -le 64 ] || fail "413 Payload Too Large" "bad_value"
+		form=""
+		[ "$n" -gt 0 ] && form=$(head -c "$n" 2>/dev/null)
+		v=$(printf '%s' "$form" | tr '&' '\n' | sed -n 's/^auto=//p' | head -n 1)
+		reply "$("$PP_APP" set-auto "$v")"
+		exit 0
+	fi
 	if [ "$(query_val action)" = repo ]; then
 		n="${CONTENT_LENGTH:-0}"
 		case "$n" in ''|*[!0-9]*) n=0 ;; esac
