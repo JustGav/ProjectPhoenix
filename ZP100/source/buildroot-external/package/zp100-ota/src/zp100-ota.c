@@ -175,6 +175,11 @@ typedef struct {
 	bool is_mock;
 	bool is_partitioned;
 	int part_fds[MAX_PARTS];
+	/* Partitioned MTD: where the kernel put each partition, in physical blocks.
+	 * With PTF_REL a bad block inside a partition pushes everything after it one
+	 * block further, so these differ from the layout's logical start_block. */
+	int part_start[MAX_PARTS];
+	int part_nblocks[MAX_PARTS];
 	part_t parts[MAX_PARTS];
 	int nparts;
 	int blocks_total;
@@ -337,10 +342,10 @@ static int nand_resolve_fd(const nand_dev_t *dev, int phys_block, uint64_t *rel_
 		return dev->fd;
 	}
 	for (int i = 0; i < dev->nparts; i++) {
-		const part_t *p = &dev->parts[i];
-		if (phys_block >= p->start_block && phys_block < p->start_block + p->nblocks) {
+		int start = dev->part_start[i];
+		if (phys_block >= start && phys_block < start + dev->part_nblocks[i]) {
 			if (dev->part_fds[i] < 0) return -1;
-			*rel_block_off = (uint64_t)(phys_block - p->start_block) * BLOCK_SIZE;
+			*rel_block_off = (uint64_t)(phys_block - start) * BLOCK_SIZE;
 			return dev->part_fds[i];
 		}
 	}
@@ -381,11 +386,38 @@ static int nand_open(nand_dev_t *dev, const char *path, bool is_mock, bool rw, c
 	    mi.size < (uint32_t)layout->blocks_total * BLOCK_SIZE &&
 	    strcmp(path, "/dev/mtd0") == 0) {
 		dev->is_partitioned = true;
+		const char *sysfs = getenv("ZP100_MTD_SYSFS");
+		if (!sysfs || !*sysfs) sysfs = "/sys/class/mtd";
 		for (int i = 0; i < layout->nparts; i++) {
-			char pdev[32];
-			snprintf(pdev, sizeof(pdev), "/dev/mtd%d", layout->parts[i].idx);
+			const part_t *p = &layout->parts[i];
+			char pdev[32], opath[160];
+			snprintf(pdev, sizeof(pdev), "/dev/mtd%d", p->idx);
 			dev->part_fds[i] = open(pdev, rw ? O_RDWR : O_RDONLY);
 			if (dev->part_fds[i] < 0) { nand_close(dev); return -1; }
+			/* The kernel's own offset and size for this partition. */
+			struct mtd_info_user pi;
+			if (ioctl(dev->part_fds[i], MEMGETINFO, &pi) < 0 || pi.size % BLOCK_SIZE) {
+				fprintf(stderr, "zp100-ota: cannot read the size of %s\n", pdev);
+				nand_close(dev); errno = EIO; return -1;
+			}
+			snprintf(opath, sizeof(opath), "%s/mtd%d/offset", sysfs, p->idx);
+			FILE *f = fopen(opath, "r");
+			unsigned long long off = 0;
+			int ok = f && fscanf(f, "%llu", &off) == 1;
+			if (f) fclose(f);
+			if (!ok || off % BLOCK_SIZE) {
+				fprintf(stderr, "zp100-ota: cannot read the offset of %s (%s)\n", pdev, opath);
+				nand_close(dev); errno = EIO; return -1;
+			}
+			dev->part_start[i] = (int)(off / BLOCK_SIZE);
+			dev->part_nblocks[i] = (int)(pi.size / BLOCK_SIZE);
+			/* A partition shorter than the layout says is the wrong table. */
+			if (dev->part_nblocks[i] < p->nblocks ||
+			    dev->part_start[i] + dev->part_nblocks[i] > layout->blocks_total) {
+				fprintf(stderr, "zp100-ota: %s is blocks %d+%d, the layout wants %s %d+%d\n",
+				        pdev, dev->part_start[i], dev->part_nblocks[i], p->name, p->start_block, p->nblocks);
+				nand_close(dev); errno = EINVAL; return -1;
+			}
 		}
 	}
 	return 0;
@@ -1245,6 +1277,8 @@ int main(int argc, char **argv)
 		return RC_OK;
 	}
 	if (rc != RC_OK) {
+		if (rc == RC_FLASH_IO)
+			fprintf(stderr, "zp100-ota: reading the NAND failed while checking the sections\n");
 		nand_close(&dev);
 		if (lock_fd >= 0) close(lock_fd);
 		return rc;

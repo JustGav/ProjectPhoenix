@@ -1,7 +1,7 @@
 # ProjectPhoenix ZP100 apps. Read by pp-app on the speaker (Apps card, Check for updates).
 # NAME VERSION SHA256 SIZE PATH   (PATH is relative to this folder)
 format=1
-image=2026.12.24-1023
+image=2026.12.24-1330
 zp100-sendspin 0.10.0+7573c3f3 7573c3f3aa2ed6e2ecddabc8a25e36b46484fe15721044550827a38abb475ac5 657832 bin/zp100-sendspin
 zp100-cast 0.1.0+0560e3b4 0560e3b4952f2f0d0166c21ce32b33c2d1afe7c9f77036f3de1b41559ec0ce84 67228 bin/zp100-cast
 zp100-airplay 0.1.0+0179b1a3 0179b1a3e828b833cf1a081da392e5d9cbe43c60dc92f004f472795bb863ab33 72244 bin/zp100-airplay

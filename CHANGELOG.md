@@ -4,6 +4,15 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.24-1330
+
+**Firmware updates on speakers with a bad NAND block.** Update from the dashboard's **Firmware** card. Only the firmware updater (`zp100-ota`) changed; the apps are the same as 1023.
+
+- On a speaker whose NAND has a bad block, the updater looked for the second firmware copy one block away from where it really is. Every update failed with an error before writing anything, so no speaker was harmed, but such speakers could not update or use **Boot Previous**. The updater now takes each partition's position from the kernel, which already skips bad blocks.
+- If the speaker's partitions don't match what the updater expects, it now stops and says so instead of failing without a message.
+- **Speakers with a bad block that run 2026.12.24-1023 can't install this update from the dashboard,** because the faulty updater in 1023 is the one that would write it. Reinstall them once with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). Speakers without bad blocks update from 1023 normally.
+- Tested on a speaker with a bad block: the second copy was written and read back exactly, the bootloader started it, and the trial kept it.
+
 ## 2026.12.24-1023
 
 **Firmware updates over the air, with rollback.** Install this release once with install0, using `--profile stage3ab` (add `--keep-settings` to keep your settings and apps). Every later release then installs from the dashboard.
