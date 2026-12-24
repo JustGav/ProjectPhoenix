@@ -49,7 +49,7 @@ ZP100/
               (the speaker reads index.txt to offer updates)
   firmware/   install0.bin, the bare-metal NAND installer
   esp32/      firmware for the classic ESP32 H-UDI (JTAG) probe
-  tools/      PC tools: payload server, install0 config and loader, layout, DSP extract
+  tools/      PC tools: payload server, install0 config and loader, layout, DSP extract and install
   source/     what the GPL requires: Buildroot external tree, kernel patches
               and configs, BusyBox config, package versions
 docs/images/  wiring diagrams and dashboard screenshots used in this README
@@ -408,13 +408,14 @@ The ZP100's TI TMS320VC5402 DSP runs a program and volume tables written by Sono
 
 ```sh
 python3 ZP100/tools/zp100-dsp-extract.py audiodev.o zp100-dsp.bin
-ssh root@<speaker-address> 'mkdir -p /jffs/firmware && cat > /jffs/firmware/zp100-dsp.bin' < zp100-dsp.bin
-ssh root@<speaker-address> '/etc/init.d/S55dsp start'
+ZP100/tools/zp100-dsp-install.sh --dsp zp100-dsp.bin --forget-host <speaker-address>
 ```
 
-`audiodev.o` is `/modules/audiodev.o` from the stock root filesystem in your NAND backup. SSH needs your public key in the dashboard's **SSH Access** card first. A fresh install has no `/jffs/firmware` folder, so the command creates it. install0 erases `/jffs`, so copy the file again after every full install.
+`audiodev.o` is `/modules/audiodev.o` from the stock root filesystem in your NAND backup. Keep `zp100-dsp.bin` somewhere safe on your own machine; you need it after every full install, because install0 erases `/jffs`.
 
-`Starting DSP: OK` on the console means it worked. While something plays, the DAC & DSP card shows the DSP as Running. When nothing plays, the amplifier goes into standby and the DSP stops with it. It boots again as soon as something plays, with your volume, bass and treble. Without the file, the speaker boots normally but stays silent.
+`zp100-dsp-install.sh` copies the file to the speaker over SSH and starts the DSP. Run it right after the first boot of an install: it waits until SSH lets it in, so add your public key in the dashboard's **SSH Access** card while it waits (`--key` picks the private key if it isn't ssh's default). It checks the file's header and length before copying, copies only if the speaker's copy differs, and ends with `DSP running`. `--forget-host` drops the speaker's old host key, which every full install replaces. Firmware updates from the dashboard keep `/jffs`, so they don't need it.
+
+`Starting DSP: OK` on the console also means it worked. While something plays, the DAC & DSP card shows the DSP as Running. When nothing plays, the amplifier goes into standby and the DSP stops with it. It boots again as soon as something plays, with your volume, bass and treble. Without the file, the speaker boots normally but stays silent.
 
 ---
 

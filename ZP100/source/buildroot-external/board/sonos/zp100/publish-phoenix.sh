@@ -102,10 +102,10 @@ fi
 # ---- tools ----
 mkdir -p "$Z/tools"
 for f in emu/zp100-install-serve.py emu/stage0-config.py emu/zp100-install0-boot.py emu/zp100-layout.conf \
-	tools/zp100-dsp-extract.py; do
+	tools/zp100-dsp-extract.py tools/zp100-dsp-install.sh; do
 	[ -f "$REPO/$f" ] && cp "$REPO/$f" "$Z/tools/"
 done
-chmod 755 "$Z/tools/"*.py 2>/dev/null || true
+chmod 755 "$Z/tools/"*.py "$Z/tools/"*.sh 2>/dev/null || true
 
 # ---- source (GPL) ----
 S="$Z/source"
