@@ -3,7 +3,7 @@
 An Android TV app that sends whatever your TV box is playing to your SendSpin speakers. It appears in
 Music Assistant as a live input that any player or group can play.
 
-**Version 0.2.1** · [`sendspin-tv-source.apk`](sendspin-tv-source.apk) · checksum in [`SHA256SUMS`](SHA256SUMS)
+**Version 0.3.0** · [`sendspin-tv-source.apk`](sendspin-tv-source.apk) · checksum in [`SHA256SUMS`](SHA256SUMS)
 
 ## What you need
 
@@ -37,7 +37,8 @@ app to install unknown apps when Android asks.
 
 1. Open **SendSpin TV Source** and press **Start sharing**.
 2. Allow audio recording and capture when Android asks. The app uses these to read the sound of other
-   apps. It does not use the picture or a microphone.
+   apps. It does not use a microphone, and it uses the picture only if you turn on
+   [**Share live picture**](#live-picture).
 3. In Music Assistant, open the settings of the new entry, named after your box with "audio" at the
    end, and start pairing. A six-digit code appears on the TV; type it into Music Assistant.
 4. Play something on the box. In Music Assistant, choose that input on a player or group.
@@ -51,6 +52,7 @@ You can leave the app; sharing carries on in the background. **Stop sharing** en
 | **Start automatically** | Starts sharing when the box turns on. Android asks for "Display over other apps" for this app; the setting opens that screen. |
 | **Allow pairing** | Lets a new server pair with a code. Off: servers already paired keep working. Changing it stops a stream that is playing. |
 | **Allow unpaired servers** | Lets any SendSpin server on your network listen without pairing. Off by default. |
+| **Share live picture** | Serves a small live copy of the screen to your network. Off by default. See [Live picture](#live-picture). |
 | **Forget paired servers** | Removes every pairing. Each server must pair again. |
 
 Autostart after a restart of the box has not been tested yet.
@@ -66,6 +68,21 @@ adb shell appops set io.github.sendspintv PROJECT_MEDIA allow
 
 The app can then capture the box's sound, and technically its screen, without asking. To undo it, use
 `default` instead of `allow`, or uninstall the app.
+
+## Live picture
+
+**Share live picture** lets a dashboard, or lights that follow the screen, see a small copy of what is on
+the TV: 320x180, about 12 frames a second. When it is on, the setting shows an address such as
+`http://<box-ip>:8929/<key>/live.mjpg`. For a single picture, use `still.jpg` in place of `live.mjpg`.
+
+In Home Assistant, add the **MJPEG IP Camera** integration and enter both addresses. Give the box a fixed
+IP address in your router, or the camera stops working when it changes.
+
+- It works only while audio sharing is on, and the screen is captured only while something is watching.
+- Anyone on your local network who has the address can see the screen. The key in it is random, but the
+  picture is not encrypted.
+- Protected video is black. So is video that an app sends straight to the TV hardware: on the Xiaomi box
+  tested, that includes the YouTube app.
 
 ## Limits
 
