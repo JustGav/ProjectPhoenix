@@ -13,8 +13,9 @@ M16_SOCK="$WORKDIR/m16.sock"
 M16_CTL="$WORKDIR/m16-ctl.sock"
 ZP_SOCK="$WORKDIR/zp100d.sock"
 
-printf '# test profile\npreset=custom\nbass=7\ntreble=-25\nloudness=1\neq60=4\npeq2=2000:2.5:1.4\npeq3=30:3:1\npeq4=junk\npeq5=16000:15:0.3\n' > "$WORKDIR/dsp.conf"
-ZP100D_DSP_CONF="$WORKDIR/dsp.conf" "$ZP100D_BIN" --sock "$ZP_SOCK" --m16-unix-listen "$M16_SOCK" &
+printf '# test profile\npreset=custom\nbass=7\ntreble=-25\nloudness=1\neq60=4\npeq2=2000:2.5:1.4\npeq3=30:3:1\npeq4=junk\npeq5=16000:15:0.3\nprocessor=quad2\ndest=bw683s2\n' > "$WORKDIR/dsp.conf"
+ZP100D_DSP_VOICING="${ZP100D_DSP_VOICING:-../../../board/sonos/zp100/rootfs-overlay/etc/dsp-voicing.conf}" \
+	ZP100D_DSP_CONF="$WORKDIR/dsp.conf" "$ZP100D_BIN" --sock "$ZP_SOCK" --m16-unix-listen "$M16_SOCK" &
 ZP_PID=$!
 
 cleanup() {
@@ -93,6 +94,14 @@ echo "$ST"
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["bass"]==7 and d["treble"]==-10 and d["loudness"]==1, d' "$ST"
 
 echo "[peq] old band = 60 Hz +6 dB; parametric parsed; out of range and junk off; too strong a boost reported"
-python3 -c 'import json,sys; d=json.loads(sys.argv[1]); p=d["peq"]; assert p[0]=="60:6.0:0.70" and p[1]=="2000:2.5:1.40" and p[2].split(":")[1]=="0.0" and p[3].split(":")[1]=="0.0" and p[4]=="16000:15.0:0.30" and d["eq_mask"]==3 and d["eq_skipped"]==16, d' "$ST"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); p=d["peq"]; assert p[0]=="60:6.0:0.70" and p[1]=="2000:2.5:1.40" and p[2].split(":")[1]=="0.0" and p[3].split(":")[1]=="0.0" and p[4]=="16000:15.0:0.30" and d["eq_skipped"]==16 and d["eq_full"]==0 and d["eq_used"]==8 and d["dest"]=="bw683s2" and d["processor"]=="quad2", d' "$ST"
+
+echo "[voices] speaker 4 + amplifier 2 + 5 of our own = 11: the last one has no room; unknown names add nothing"
+printf 'peq1=60:1:1\npeq2=100:1:1\npeq3=500:1:1\npeq4=1000:1:1\npeq5=5000:1:1\nprocessor=quad2\ndest=bw683s2\n' > "$WORKDIR/dsp.conf"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl dsp_sync || true)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["eq_used"]==10 and d["eq_full"]==16 and d["eq_skipped"]==0, d' "$ST"
+printf 'peq1=60:1:1\nprocessor=nope\ndest=none\n' > "$WORKDIR/dsp.conf"
+ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl dsp_sync || true)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["eq_used"]==1 and d["eq_full"]==0, d' "$ST"
 
 echo "ALL_ZP100D_LIVE_TESTS_PASSED"

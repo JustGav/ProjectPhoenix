@@ -4,6 +4,17 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.24-1436
+
+**Audio Processor and Destination in the DSP card, and a fix for SendSpin after a reboot.** Update from the dashboard's **Firmware** card. The DSP driver, the dashboard and the startup scripts changed as well as `zp100d`, so updating `zp100d` alone from the **Apps** card is not enough.
+
+- **Destination** is the speaker you are driving: B&W 683 S2, Monitor Audio Bronze 50 6G or Monitor Audio Radius 90HD. These were presets in 1348. If one of them was selected, it becomes your Destination, and the presets no longer include them.
+- **Audio Processor** adds a tone inspired by a classic valve amplifier: McIntosh MC275, Quad II, Marantz Model 8B or Dynaco Stereo 70, or Flat for none. These are small bass and treble changes based on published figures. They don't model distortion or how an amplifier interacts with a speaker, they aren't measurements, and they have no connection to the manufacturers.
+- **Ten filters instead of five.** Destination and Audio Processor have their own filters, so your five parametric filters stay free. The card shows how many are in use and draws the combined response.
+- **SendSpin after a reboot.** Music Assistant sometimes didn't reconnect to a speaker after it restarted. The speaker announced itself a few seconds before its player was ready. It now waits for the player, and repeats the announcement for about 10 minutes while nothing is connected.
+- **API:** `/cgi-bin/api/dsp/processor` and `/cgi-bin/api/dsp/dest`.
+- Tested on one speaker: the update was kept, Music Assistant reconnected after three reboots out of three, and ten filters ran in real time with a silent signal. The new tones have not been compared by ear, and the original reconnect failure was not reproduced, so tell us if it still happens.
+
 ## 2026.12.24-1348
 
 **Parametric EQ and three speaker presets.** Update from the dashboard's **Firmware** card. The dashboard and the DSP settings page changed as well as `zp100d`, so updating `zp100d` alone from the **Apps** card is not enough. Includes the 1330 updater fix.

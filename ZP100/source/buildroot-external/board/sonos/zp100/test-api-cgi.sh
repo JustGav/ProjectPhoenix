@@ -96,7 +96,7 @@ run_api() {
 		HTTP_X_API_KEY="$key" \
 		API_KEY_FILE="$KEYFILE" ZP100D_BIN="$ZP" SENDSPIN_CONF="$SSCONF" \
 		SENDSPIN_INIT=/bin/true DSP_CONF="$DSPCONF" DSP_PRESET_DIR="$DSPPRESETS" \
-		DSP_CGI="$ROOT/rootfs-overlay/www/cgi-bin/dsp" \
+		DSP_VOICING="$ROOT/rootfs-overlay/etc/dsp-voicing.conf" DSP_CGI="$ROOT/rootfs-overlay/www/cgi-bin/dsp" \
 		"$API"
 }
 
@@ -219,6 +219,16 @@ printf '%s\n' "$out" | grep -q '"peq2":"2000:2.5:1.40"' || fail "POST dsp peq2: 
 out=$(run_api GET /dsp/peq2 ui-key-456)
 printf '%s\n' "$out" | grep -q '"peq2":"2000:2.5:1.40"' || fail "GET dsp peq2: $out"
 pass "dsp parametric filter"
+
+out=$(run_api POST /dsp/dest ui-key-456 'value=bronze50')
+printf '%s\n' "$out" | grep -q '"dest":"bronze50"' || fail "POST dsp dest: $out"
+out=$(run_api POST /dsp/processor ui-key-456 'value=st70')
+printf '%s\n' "$out" | grep -q '"processor":"st70","dest":"bronze50"' || fail "POST dsp processor: $out"
+out=$(run_api GET /dsp/processor ui-key-456)
+printf '%s\n' "$out" | grep -q '{"ok":true,"processor":"st70"}' || fail "GET dsp processor: $out"
+out=$(run_api POST /dsp/dest ui-key-456 'value=nope')
+printf '%s\n' "$out" | grep -q 'invalid_dest' || fail "bad dsp dest accepted: $out"
+pass "dsp processor and destination"
 
 out=$(run_api POST /dsp/save_as ui-key-456 'value=Living+Room')
 printf '%s\n' "$out" | grep -q 'Living Room' || fail "POST dsp save_as: $out"

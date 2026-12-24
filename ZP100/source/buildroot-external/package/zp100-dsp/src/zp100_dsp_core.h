@@ -108,9 +108,10 @@ struct zdsp_fw {
  * Band EQ: our stages added after the stock filter chain (zp100_dsp_eq.s).
  * The driver writes them into DSP memory the stock program never uses and
  * turns the stock instruction at HOOK into a branch to them, but only when
- * the stock words at HOOK and BIQUAD are the expected ones.
+ * the stock words at HOOK and BIQUAD are the expected ones. The stock program
+ * leaves 0x2ba..0x3ff alone. The code (at 0x350) splits the stage states.
  */
-#define ZDSP_EQ_BANDS		5
+#define ZDSP_EQ_BANDS		10
 #define ZDSP_EQ_STAGES		(2 * ZDSP_EQ_BANDS)	/* left and right */
 #define ZDSP_EQ_HOOK		0x3022	/* st #9728,*sp(0x23): after the stock filters */
 #define ZDSP_EQ_HOOK_W0		0x7623
@@ -120,10 +121,12 @@ struct zdsp_fw {
 #define ZDSP_EQ_BIQUAD_W1	0xeefe	/* frame -2 */
 #define ZDSP_EQ_SAVE		0x02c0	/* caller's AR1 */
 #define ZDSP_EQ_DESC		0x02c2	/* {buffer, state, coef} per stage, then 0 */
-#define ZDSP_EQ_COEF		0x02e4	/* 5 words per band: b0 b1 b2 -a1 -a2, Q14 */
-#define ZDSP_EQ_STATE		0x0300	/* 8 words per stage */
+#define ZDSP_EQ_COEF		0x0300	/* 5 words per band: b0 b1 b2 -a1 -a2, Q14 */
+#define ZDSP_EQ_STATE		0x0338	/* 8 words per stage: the first 3 stages, */
+#define ZDSP_EQ_STATE2		0x0368	/* and the rest, after the code */
+#define ZDSP_EQ_STATE_AT(n)	((n) < 3 ? ZDSP_EQ_STATE + 8 * (n) : ZDSP_EQ_STATE2 + 8 * ((n) - 3))
 #define ZDSP_EQ_REGION		0x02c0	/* first word we use */
-#define ZDSP_EQ_REGION_END	0x0368	/* one past the code */
+#define ZDSP_EQ_REGION_END	0x03f0	/* one past the last state */
 #define ZDSP_EQ_BUF_L		0x2600	/* stock left block buffer (126 x 32-bit) */
 #define ZDSP_EQ_BUF_R		0x26fc	/* stock right block buffer */
 #define ZDSP_EQ_COEFS		5

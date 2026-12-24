@@ -272,7 +272,7 @@ int zdsp_eq_patch_ok(const struct zdsp_fw *fw)
 	for (a = ZDSP_EQ_REGION; a < ZDSP_EQ_REGION_END; a++)
 		if (zdsp_fw_word(fw, (u16)a, &v[0]))
 			return 0;
-	return ZDSP_EQ_CODE_ADDR + ARRAY_SIZE(zdsp_eq_code) <= ZDSP_EQ_REGION_END;
+	return ZDSP_EQ_CODE_ADDR + ARRAY_SIZE(zdsp_eq_code) <= ZDSP_EQ_STATE2;
 }
 
 int zdsp_eq_stages(const struct zdsp *z)
@@ -309,7 +309,7 @@ static void eq_write(struct zdsp *z)
 			c[k] = (u16)z->eq_coef[b][k];
 		zdsp_write(z, ZDSP_EQ_COEF + ZDSP_EQ_COEFS * b, c, ZDSP_EQ_COEFS);
 		for (ch = 0; ch < 2; ch++) {
-			u16 st = ZDSP_EQ_STATE + 16 * b + 8 * ch;
+			u16 st = ZDSP_EQ_STATE_AT(2 * b + ch);
 
 			zdsp_write(z, st, zero, 8);
 			desc[3 * n] = ch ? ZDSP_EQ_BUF_R : ZDSP_EQ_BUF_L;
@@ -346,6 +346,7 @@ static void eq_install_region(struct zdsp *z)
 	memset(zero, 0, sizeof(zero));
 	zdsp_write(z, ZDSP_EQ_REGION, zero, ZDSP_EQ_CODE_ADDR - ZDSP_EQ_REGION);
 	zdsp_write(z, ZDSP_EQ_CODE_ADDR, zdsp_eq_code, ARRAY_SIZE(zdsp_eq_code));
+	zdsp_write(z, ZDSP_EQ_STATE2, zero, ZDSP_EQ_REGION_END - ZDSP_EQ_STATE2);
 }
 
 int zdsp_load(struct zdsp *z, const struct zdsp_fw *fw)

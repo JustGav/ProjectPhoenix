@@ -111,6 +111,10 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
 
   <section class="card">
     <h2>DSP Profiles</h2>
+    <label for="dspProc">Audio Processor</label>
+    <select id="dspProc"></select>
+    <label for="dspDest">Destination speakers</label>
+    <select id="dspDest"></select>
     <label for="dspPreset">Preset</label>
     <select id="dspPreset"></select>
     <div class="row">
@@ -122,8 +126,9 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
     <label for="dspTreble">Treble <b id="dspTrebleVal">0</b></label>
     <input id="dspTreble" type="range" min="-10" max="10" value="0">
     <div class="row"><span>Loudness</span><input id="dspLoudness" type="checkbox"></div>
-    <label>Parametric EQ</label>
+    <label>Parametric EQ <span id="peqUse"></span></label>
     <svg id="peqPlot" viewBox="0 0 320 130" role="img" aria-label="Combined EQ response"></svg>
+    <div class="hint" style="font-size:12px;color:var(--muted)">Bright: everything. Dim: Audio Processor and Destination only.</div>
     <div class="peq" id="peqRows"><span></span><span class="h">Hz</span><span class="h">Gain</span><span></span><span class="h">Q</span></div>
     <label for="dspShaper">Shaper <b id="dspShaperVal">0</b></label>
     <input id="dspShaper" type="range" min="0" max="100" value="0">
@@ -133,7 +138,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <button id="dspSaveAsBtn" class="sec" type="button">Save As</button>
       <button id="dspDeleteBtn" class="sec" type="button">Delete</button>
     </div>
-    <pre id="dspLog">Bass, treble, loudness and the EQ apply as you set them. Bass and treble boosts are limited near full volume; EQ boosts are not. A higher Q is a narrower filter. The shaper is saved only.</pre>
+    <pre id="dspLog">Bass, treble, loudness and the EQ apply as you set them. Bass and treble boosts are limited near full volume; EQ boosts are not. A higher Q is a narrower filter. The Audio Processor copies an amplifier's tone, not its distortion. The shaper is saved only.</pre>
   </section>
 
 
@@ -238,7 +243,7 @@ GET/POST /cgi-bin/api/sendspin
 GET/POST /cgi-bin/api/sendspin/{name,port,url,unpaired,enabled}
 GET/POST /cgi-bin/api/dsp
 GET  /cgi-bin/api/dsp/presets
-GET/POST /cgi-bin/api/dsp/preset     flat|bass|vocal|night|loudness|bw683s2|bronze50|radius90hd|name
+GET/POST /cgi-bin/api/dsp/preset     flat|bass|vocal|night|loudness|name
 GET/POST /cgi-bin/api/dsp/bass       -10..10
 GET/POST /cgi-bin/api/dsp/treble     -10..10
 GET/POST /cgi-bin/api/dsp/loudness   0|1
@@ -248,6 +253,8 @@ GET/POST /cgi-bin/api/dsp/peq3       freq:gain:q
 GET/POST /cgi-bin/api/dsp/peq4       freq:gain:q
 GET/POST /cgi-bin/api/dsp/peq5       freq:gain:q
 GET/POST /cgi-bin/api/dsp/shaper     0..100
+GET/POST /cgi-bin/api/dsp/processor  flat|mc275|quad2|marantz8b|st70
+GET/POST /cgi-bin/api/dsp/dest       none|bw683s2|bronze50|radius90hd
 POST /cgi-bin/api/dsp/save_as    value=name
 POST /cgi-bin/api/dsp/delete     value=name
 POST body: value=... or {"value":...}</pre>
@@ -564,8 +571,7 @@ async function refreshWifi() {
     }
   } catch (e) {}
 }
-const dspBuiltins = {flat:"Flat", bass:"Bass Boost", vocal:"Vocal", night:"Night", loudness:"Loudness", bw683s2:"B&W 683 S2",
-  bronze50:"Monitor Audio Bronze 50 6G", radius90hd:"Monitor Audio Radius 90HD"};
+const dspBuiltins = {flat:"Flat", bass:"Bass Boost", vocal:"Vocal", night:"Night", loudness:"Loudness"};
 /* ---- Parametric EQ: five filters, "freq:gain:q" ---- */
 const PEQ = [1, 2, 3, 4, 5];
 PEQ.forEach(i => $("peqRows").insertAdjacentHTML("beforeend",
@@ -588,6 +594,19 @@ function peqDb(f, f0, g, q) {
   const mag = (x, y, z) => (x + y * Math.cos(w) + z * Math.cos(2 * w)) ** 2 + (y * Math.sin(w) + z * Math.sin(2 * w)) ** 2;
   return 10 * Math.log10(mag(1 + al * A, c0, 1 - al * A) / mag(1 + al / A, c0, 1 - al / A));
 }
+let dspVoices = {dspProc:[], dspDest:[]};
+function fillVoices(id, list, cur) {
+  if (!list) return;
+  dspVoices[id] = list;
+  $(id).replaceChildren(...list.map(v => new Option(v.label, v.id)));
+  $(id).value = cur;
+}
+function voiceFilters() {
+  return ["dspProc", "dspDest"].flatMap(id => {
+    const v = dspVoices[id].find(x => x.id === $(id).value);
+    return v && v.eq ? v.eq.split(" ").map(t => t.split(":").map(Number)) : [];
+  });
+}
 function drawPeq() {
   const x = f => 320 * Math.log10(f / 20) / 3, on = [];
   for (const i of PEQ) {
@@ -595,15 +614,18 @@ function drawPeq() {
     $("peqGv" + i).textContent = g ? (g > 0 ? "+" : "") + g : "off";
     if (g && f >= 50 && f <= 16000 && q >= 0.3 && q <= 10) on.push([f, g, q]);
   }
-  const db = [];
-  for (let k = 0; k <= 160; k++) db.push(on.reduce((s, p) => s + peqDb(20 * 10 ** (k * 3 / 160), ...p), 0));
+  const voices = voiceFilters(), all = [...voices, ...on];
+  const curve = fs => Array.from({length:161}, (_, k) => fs.reduce((s, p) => s + peqDb(20 * 10 ** (k * 3 / 160), ...p), 0));
+  const db = curve(all), line = (vs, st) => `<polyline fill="none" ${st} points="${vs.map((v, k) => k * 2 + "," + y(v).toFixed(1)).join(" ")}"/>`;
+  $("peqUse").textContent = "(" + all.length + " of 10 filters used)";
   const top = Math.max(6, ...db.map(v => Math.ceil(Math.abs(v) / 6) * 6)), y = v => 60 - v / top * 52;
   let h = "";
   for (const v of [top, 0, -top])
     h += `<line x1="0" x2="320" y1="${y(v)}" y2="${y(v)}" stroke="var(--border)"/><text x="3" y="${y(v) - 2}" font-size="8" fill="var(--muted)">${v > 0 ? "+" : ""}${v} dB</text>`;
   for (const [f, t] of [[100, "100"], [1000, "1k"], [10000, "10k"]])
     h += `<line x1="${x(f)}" x2="${x(f)}" y1="0" y2="118" stroke="var(--border)"/><text x="${x(f)}" y="127" font-size="8" text-anchor="middle" fill="var(--muted)">${t}</text>`;
-  $("peqPlot").innerHTML = h + `<polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${db.map((v, k) => k * 2 + "," + y(v).toFixed(1)).join(" ")}"/>`;
+  if (voices.length && on.length) h += line(curve(voices), 'stroke="var(--muted)" stroke-dasharray="4 3" opacity=".7"');
+  $("peqPlot").innerHTML = h + line(db, 'stroke="var(--acc)" stroke-width="2"');
 }
 function dspVal(id) { return $(id).value; }
 function setDspLabel(id, valId) { $(valId).textContent = $(id).value; }
@@ -633,6 +655,8 @@ function fillDsp(d) {
   $("dspBass").value = d.bass;
   $("dspTreble").value = d.treble;
   $("dspLoudness").checked = !!d.loudness;
+  fillVoices("dspProc", d.processors, d.processor);
+  fillVoices("dspDest", d.dests, d.dest);
   for (const i of PEQ) setPeq(i, d["peq" + i]);
   drawPeq();
   $("dspShaper").value = d.shaper;
@@ -1026,6 +1050,13 @@ $("ssEnable").onchange = async () => {
     $("dspPreset").value = "custom";
   };
 });
+[["dspProc", "processor", "Audio Processor"], ["dspDest", "dest", "Destination"]].forEach(([id, key, what]) => {
+  $(id).onchange = async () => {
+    const r = await postForm("/cgi-bin/dsp", {action:"voice", [key]:$(id).value});
+    $("dspLog").textContent = dspDone(r, what + ": " + $(id).selectedOptions[0].textContent);
+    if (r.ok) fillDsp(r);
+  };
+});
 $("dspLoudness").onchange = async () => {
   $("dspPreset").value = "custom";
   const r = await postForm("/cgi-bin/dsp", dspForm());
@@ -1036,6 +1067,8 @@ $("dspLoudness").onchange = async () => {
 function dspDone(r, what) {
   const left = PEQ.filter(i => r.eq_skipped >> (i - 1) & 1).join(", ");
   if (r.ok && left) return what + ". Filter " + left + " is too strong for the DSP and was left out: lower its gain or raise its Q.";
+  const full = PEQ.filter(i => r.eq_full >> (i - 1) & 1).join(", ");
+  if (r.ok && full) return what + ". The DSP has no filter left for filter " + full + ": turn one off, or choose another Audio Processor or Destination.";
   return r.ok ? (what + (r.applied ? ", applied to the DSP." : ", saved only: the DSP did not answer."))
               : ("Error: " + (r.error || "save_failed"));
 }

@@ -385,7 +385,7 @@ int main(int argc, char **argv)
 		static const s16 flat[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS] = {
 			{ 16384, -32000, 15700, 32000, -15700 }, { 1, 2, 3, 4, 5 }, { 6, 7, 8, 9, 10 },
 			{ 11, 12, 13, 14, 15 }, { 16, 17, 18, 19, 20 } };
-		u8 on[ZDSP_EQ_BANDS] = { 1, 0, 1, 0, 0 }, none[ZDSP_EQ_BANDS] = { 0 };
+		u8 on[ZDSP_EQ_BANDS] = { 1, 0, 1 }, none[ZDSP_EQ_BANDS] = { 0 };
 		struct zdsp z3;
 		struct zdsp_fw efw;
 		size_t elen;
@@ -432,24 +432,41 @@ int main(int argc, char **argv)
 		CHECK(zdsp_eq_stages(&z3) == 4, "stages %d", zdsp_eq_stages(&z3));
 		CHECK(S.mem[ZDSP_EQ_DESC + 0] == ZDSP_EQ_BUF_L && S.mem[ZDSP_EQ_DESC + 1] == ZDSP_EQ_STATE &&
 		      S.mem[ZDSP_EQ_DESC + 2] == ZDSP_EQ_COEF, "stage 0");
-		CHECK(S.mem[ZDSP_EQ_DESC + 3] == ZDSP_EQ_BUF_R && S.mem[ZDSP_EQ_DESC + 4] == ZDSP_EQ_STATE + 8 &&
+		CHECK(S.mem[ZDSP_EQ_DESC + 3] == ZDSP_EQ_BUF_R && S.mem[ZDSP_EQ_DESC + 4] == ZDSP_EQ_STATE_AT(1) &&
 		      S.mem[ZDSP_EQ_DESC + 5] == ZDSP_EQ_COEF, "stage 1");
-		CHECK(S.mem[ZDSP_EQ_DESC + 6] == ZDSP_EQ_BUF_L && S.mem[ZDSP_EQ_DESC + 7] == ZDSP_EQ_STATE + 32 &&
+		CHECK(S.mem[ZDSP_EQ_DESC + 6] == ZDSP_EQ_BUF_L && S.mem[ZDSP_EQ_DESC + 7] == ZDSP_EQ_STATE_AT(4) &&
 		      S.mem[ZDSP_EQ_DESC + 8] == ZDSP_EQ_COEF + 10, "stage 2 (band 2)");
 		CHECK(S.mem[ZDSP_EQ_DESC + 12] == 0, "end mark");
 		CHECK(S.mem[ZDSP_EQ_COEF] == 16384 && S.mem[ZDSP_EQ_COEF + 1] == (u16)-32000 &&
 		      S.mem[ZDSP_EQ_COEF + 10] == 6 && S.mem[ZDSP_EQ_COEF + 14] == 10, "coefficients");
-		CHECK(S.mem[ZDSP_EQ_STATE] == 0 && S.mem[ZDSP_EQ_STATE + 39] == 0, "state cleared");
-		CHECK(ZDSP_EQ_STATE + 16 * ZDSP_EQ_BANDS <= ZDSP_EQ_CODE_ADDR &&
+		for (k = 0; k < ZDSP_EQ_STAGES; k++)
+			CHECK(S.mem[ZDSP_EQ_STATE_AT(k)] == 0 && S.mem[ZDSP_EQ_STATE_AT(k) + 7] == 0 &&
+			      ZDSP_EQ_STATE_AT(k) % 8 == 0, "state %u cleared and aligned", k);
+		CHECK(ZDSP_EQ_STATE_AT(2) + 8 <= ZDSP_EQ_CODE_ADDR &&
+		      ZDSP_EQ_CODE_ADDR + ARRAY_SIZE(zdsp_eq_code) <= ZDSP_EQ_STATE_AT(3) &&
+		      ZDSP_EQ_STATE_AT(ZDSP_EQ_STAGES - 1) + 8 <= ZDSP_EQ_REGION_END &&
+		      ZDSP_EQ_REGION_END <= ZDSP_PARAM_BASE &&
 		      ZDSP_EQ_DESC + 3 * ZDSP_EQ_STAGES + 1 <= ZDSP_EQ_COEF &&
 		      ZDSP_EQ_COEF + ZDSP_EQ_COEFS * ZDSP_EQ_BANDS <= ZDSP_EQ_STATE, "EQ layout overlaps");
 
 		/* Live change, then all off. */
 		on[0] = 0; on[4] = 1;
 		zdsp_set_eq(&z3, on, flat);
-		CHECK(zdsp_eq_stages(&z3) == 4 && S.mem[ZDSP_EQ_DESC + 1] == ZDSP_EQ_STATE + 32 &&
-		      S.mem[ZDSP_EQ_DESC + 4] == ZDSP_EQ_STATE + 40 && S.mem[ZDSP_EQ_DESC + 7] == ZDSP_EQ_STATE + 64 &&
+		CHECK(zdsp_eq_stages(&z3) == 4 && S.mem[ZDSP_EQ_DESC + 1] == ZDSP_EQ_STATE_AT(4) &&
+		      S.mem[ZDSP_EQ_DESC + 4] == ZDSP_EQ_STATE_AT(5) && S.mem[ZDSP_EQ_DESC + 7] == ZDSP_EQ_STATE_AT(8) &&
 		      S.mem[ZDSP_EQ_DESC + 12] == 0, "live change");
+		{	/* all ten bands: 20 stages, end mark, code and mailbox block intact */
+			u8 all[ZDSP_EQ_BANDS];
+			u16 par = S.mem[ZDSP_PARAM_BASE];
+
+			memset(all, 1, sizeof(all));
+			zdsp_set_eq(&z3, all, flat);
+			CHECK(zdsp_eq_stages(&z3) == 20 && S.mem[ZDSP_EQ_DESC + 58] == ZDSP_EQ_STATE_AT(19) &&
+			      S.mem[ZDSP_EQ_DESC + 59] == ZDSP_EQ_COEF + 45 && S.mem[ZDSP_EQ_DESC + 60] == 0, "ten bands");
+			for (k = 0; k < ARRAY_SIZE(zdsp_eq_code); k++)
+				CHECK(S.mem[ZDSP_EQ_CODE_ADDR + k] == zdsp_eq_code[k], "ten bands hit code word %u", k);
+			CHECK(S.mem[ZDSP_PARAM_BASE] == par, "ten bands hit the parameter block");
+		}
 		zdsp_set_eq(&z3, none, flat);
 		CHECK(zdsp_eq_stages(&z3) == 0 && S.mem[ZDSP_EQ_DESC] == 0, "all bands off");
 

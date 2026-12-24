@@ -11,6 +11,10 @@ CONF="${SENDSPIN_CONF:-/jffs/pp-settings/sendspin.conf}"
 LOG="${SENDSPIN_LOG:-/dev/null}"
 MDNS_DIR="${SENDSPIN_MDNS_DIR:-/run/mdns.d}"
 MDNS="$MDNS_DIR/sendspin.service"
+ANNOUNCE_PID="${SENDSPIN_ANNOUNCE_PID:-/var/run/zp100-sendspin-announce.pid}"
+NET_TCP="${SENDSPIN_NET_TCP:-/proc/net/tcp}"
+# Seconds between the repeat adverts sent while no server is connected.
+REPEATS="${SENDSPIN_REPEATS-20 40 90 150 300}"
 
 name="Sonos ZP100"
 port=8927
@@ -22,7 +26,13 @@ enabled=1
 # Server-initiated discovery: Music Assistant (or any Sendspin server) looks for
 # _sendspin._tcp with a "path" TXT record and connects to ws://host:port/path.
 # With a server URL configured the player dials out itself, so no advert.
+#
+# The server dials once per advert that is new or has changed, and gives up if
+# that dial fails. So the advert waits for the port to listen, and its "id"
+# differs every time: after a quick reboot the server still has the old records
+# cached and would otherwise see nothing new.
 mdns_publish() {
+	id=$(cut -c1-8 /proc/sys/kernel/random/uuid 2>/dev/null) || id=$$
 	mkdir -p "$MDNS_DIR" || return 0
 	{
 		echo "name $name"
@@ -30,6 +40,7 @@ mdns_publish() {
 		echo "port $port"
 		echo "txt path=/sendspin"
 		echo "txt name=$name"
+		echo "txt id=$id"
 	} > "$MDNS.tmp" && mv -f "$MDNS.tmp" "$MDNS"
 	killall -HUP mdnsd 2>/dev/null || true
 }
@@ -38,6 +49,36 @@ mdns_withdraw() {
 	[ -f "$MDNS" ] || return 0
 	rm -f "$MDNS"
 	killall -HUP mdnsd 2>/dev/null || true
+}
+
+# tcp_state ST - is there an IPv4 socket on our port in state ST (0A listening, 01 connected)?
+tcp_state() {
+	awk -v p="$(printf ':%04X' "$port")" -v st="$1" \
+		'substr($2, length($2) - 4) == p && $4 == st { f = 1 } END { exit !f }' "$NET_TCP" 2>/dev/null
+}
+
+# Runs in the background, from start until a server connects or REPEATS runs out.
+announce() {
+	n=0
+	until tcp_state 0A; do
+		kill -0 "$1" 2>/dev/null || return 0
+		n=$((n + 1))
+		[ "$n" -lt 60 ] || break	# 30 s: advertise anyway
+		sleep 0.5
+	done
+	mdns_publish
+	for wait in $REPEATS; do
+		sleep "$wait"
+		kill -0 "$1" 2>/dev/null || return 0
+		tcp_state 01 && return 0
+		mdns_publish
+	done
+}
+
+announce_stop() {
+	[ -f "$ANNOUNCE_PID" ] || return 0
+	kill "$(cat "$ANNOUNCE_PID")" 2>/dev/null || true
+	rm -f "$ANNOUNCE_PID"
 }
 
 load_conf() {
@@ -77,7 +118,15 @@ start() {
 	"$DAEMON" "$@" >>"$LOG" 2>&1 &
 	echo $! > "$PIDFILE"
 	if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-		if [ -z "$url" ]; then mdns_publish; else mdns_withdraw; fi
+		announce_stop
+		if [ -z "$url" ]; then
+			# exec, not redirections on the call: the shell would keep a copy of the
+			# old stdout, and a CGI that restarts us would wait for the announcer.
+			( exec </dev/null >/dev/null 2>&1; announce "$(cat "$PIDFILE")" ) &
+			echo $! > "$ANNOUNCE_PID"
+		else
+			mdns_withdraw
+		fi
 		echo "OK"
 	else
 		echo "FAIL"
@@ -87,7 +136,15 @@ start() {
 
 stop() {
 	printf "Stopping zp100-sendspin: "
+	announce_stop
+	pid=$(cat "$PIDFILE" 2>/dev/null) || pid=""
 	start-stop-daemon -K -p "$PIDFILE" -q 2>/dev/null || true
+	# Let it release the port, or a restart would take the old listener for the new one.
+	n=0
+	while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$n" -lt 30 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
 	rm -f "$PIDFILE"
 	mdns_withdraw
 	echo "OK"

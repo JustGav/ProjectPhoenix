@@ -1,21 +1,34 @@
 #!/bin/sh
 # /www/cgi-bin/dsp - Project Phoenix DSP profiles. Saves them, then has zp100d send bass, treble
 # and loudness to the DSP ("dsp_sync"), and the parametric EQ (zp100_dsp EQ patch). The shaper is only stored.
+# processor= (Audio Processor) and dest= (Destination speakers) name filters in dsp-voicing.conf that
+# zp100d adds to these. They belong to the speaker, not to a profile: loading a profile keeps them.
 # peq1..peq5 are "freq:gain:q": 50-16000 Hz, -15 to 15 dB, Q 0.3-10; gain 0 = off.
 CONF="${DSP_CONF:-/jffs/pp-settings/dsp.conf}"
+VOICING="${DSP_VOICING:-/etc/dsp-voicing.conf}"
 PRESETDIR="${DSP_PRESET_DIR:-/jffs/pp-settings/dsp-presets}"
 ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"
 [ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && ZP100D="${PP_APPS_DIR:-/apps}/bin/zp100d"
 ZP_SOCK="${ZP100D_SOCK:-/var/run/zp100d.sock}"
 applied=false
 eq_skipped=0	# bit n: filter n+1 is too strong for the DSP and was left out
+eq_full=0	# bit n: filter n+1 was left out because the DSP has no filter left
+eq_used=0	# filters running in the DSP, amplifier and speaker included
+processor=flat
+dest=none
+
+num_field() {
+	v=$(printf '%s' "$r" | sed -n 's/.*"'"$1"'":\([0-9]*\).*/\1/p')
+	echo "${v:-0}"
+}
 
 # Send the saved bass/treble/loudness to the DSP through zp100d. applied=true only if it reached the DSP.
 apply_dsp() {
 	r=$("$ZP100D" --sock "$ZP_SOCK" --ctl dsp_sync 2>/dev/null)
 	case "$r" in *'"ok":true'*) applied=true ;; *) applied=false ;; esac
-	eq_skipped=$(printf '%s' "$r" | sed -n 's/.*"eq_skipped":\([0-9]*\).*/\1/p')
-	[ -n "$eq_skipped" ] || eq_skipped=0
+	eq_skipped=$(num_field eq_skipped)
+	eq_full=$(num_field eq_full)
+	eq_used=$(num_field eq_used)
 }
 
 hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
@@ -110,6 +123,8 @@ load_file() {
 			eq4k=*) peq4=$(old_band 4000 0.70 "${line#eq4k=}") ;;
 			eq12k=*) peq5=$(old_band 12000 1.00 "${line#eq12k=}") ;;
 			shaper=*) shaper=${line#shaper=} ;;
+			processor=*) processor=${line#processor=} ;;
+			dest=*) dest=${line#dest=} ;;
 		esac
 	done < "$file"
 	return 0
@@ -117,6 +132,10 @@ load_file() {
 
 load_conf() {
 	load_file "$CONF" || set_defaults
+	# Release 2026.12.24-1348 had the speakers as presets: make that the Destination, once.
+	case "$preset" in
+		bw683s2|bronze50|radius90hd) dest=$preset; set_defaults ;;
+	esac
 }
 
 apply_builtin() {
@@ -148,42 +167,6 @@ apply_builtin() {
 			fixed_eq 2 1 0 1 2
 			shaper=25
 			;;
-		bw683s2)
-			# For Bowers & Wilkins 683 S2 speakers: partly fills their dips at about 2 and
-			# 6 kHz and trims the peaks at about 3.7 and 10 kHz. Based on reviews and owner
-			# reports, not our own measurement, so the gains are deliberately small.
-			# Filter 1 is left off for a room bass peak.
-			preset=bw683s2
-			bass=0; treble=0; loudness=0
-			peq1=60:0.0:0.70
-			peq2=2000:2.5:1.40
-			peq3=3700:-1.5:2.50
-			peq4=6000:1.5:2.50
-			peq5=10000:-2.0:2.00
-			shaper=0
-			;;
-		bronze50)
-			# For Monitor Audio Bronze 50 (6G) speakers: a small lift where their bass rolls off
-			# (-6 dB at 62 Hz, maker's free-field figure). No measured curve was found, so the
-			# rest stays flat. Kept small: a 5.5-inch driver has little excursion to spare.
-			preset=bronze50
-			bass=0; treble=0; loudness=0
-			fixed_eq 0 0 0 0 0
-			peq1=78:2.5:1.00
-			shaper=0
-			;;
-		radius90hd)
-			# For Monitor Audio Radius 90HD speakers: a small lift where their bass fades (specs
-			# say 80-85 Hz, reviewers hear little below 120 Hz) and a cut below that, which a
-			# 4-inch ported driver cannot play and only spends excursion on. No measured curve
-			# was found, so the rest stays flat.
-			preset=radius90hd
-			bass=0; treble=0; loudness=0
-			fixed_eq 0 0 0 0 0
-			peq1=55:-4.0:1.00
-			peq2=110:2.5:1.00
-			shaper=0
-			;;
 		*)
 			return 1
 			;;
@@ -193,7 +176,7 @@ apply_builtin() {
 
 is_builtin() {
 	case "$1" in
-		flat|bass|vocal|night|loudness|bw683s2|bronze50|radius90hd) return 0 ;;
+		flat|bass|vocal|night|loudness) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -249,8 +232,25 @@ write_profile() {
 		echo "peq4=$peq4"
 		echo "peq5=$peq5"
 		echo "shaper=$shaper"
+		if [ "$file" = "$CONF" ]; then
+			echo "processor=$processor"
+			echo "dest=$dest"
+		fi
 	} > "$tmp" || return 1
 	mv "$tmp" "$file"
+}
+
+valid_voice() {	# kind id
+	case "$2" in ''|*[!a-z0-9]*) return 1 ;; esac
+	grep -q "^$1|$2|" "$VOICING" 2>/dev/null
+}
+
+# The proc or dest entries of dsp-voicing.conf.
+voice_json() {
+	awk -F'|' -v k="$1" 'BEGIN { printf "[" }
+		$1 == k { gsub(/["\\]/, "", $3); sub(/\r$/, "", $4)
+			printf "%s{\"id\":\"%s\",\"label\":\"%s\",\"eq\":\"%s\"}", n++ ? "," : "", $2, $3, $4 }
+		END { printf "]" }' "$VOICING" 2>/dev/null || printf '[]'
 }
 
 custom_json() {
@@ -273,11 +273,15 @@ emit_status() {
 	loud_json=false
 	[ "$loudness" = "1" ] && loud_json=true
 	hdr "200 OK"
-	printf '{"ok":true,"applied":%s,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"peq1":"%s","peq2":"%s","peq3":"%s","peq4":"%s","peq5":"%s","eq_skipped":%s,"shaper":%s,"presets":["flat","bass","vocal","night","loudness","bw683s2","bronze50","radius90hd"],"custom":' \
+	printf '{"ok":true,"applied":%s,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"peq1":"%s","peq2":"%s","peq3":"%s","peq4":"%s","peq5":"%s","eq_skipped":%s,"eq_full":%s,"eq_used":%s,"shaper":%s,"processor":"%s","dest":"%s","presets":["flat","bass","vocal","night","loudness"],"custom":' \
 		"$applied" "$(json_esc "$preset")" "$bass" "$treble" "$loud_json" \
 		"$(json_esc "$peq1")" "$(json_esc "$peq2")" "$(json_esc "$peq3")" "$(json_esc "$peq4")" "$(json_esc "$peq5")" \
-		"$eq_skipped" "$shaper"
+		"$eq_skipped" "$eq_full" "$eq_used" "$shaper" "$(json_esc "$processor")" "$(json_esc "$dest")"
 	custom_json
+	printf ',"processors":'
+	voice_json proc
+	printf ',"dests":'
+	voice_json dest
 	printf '}\n'
 }
 
@@ -318,7 +322,23 @@ POST)
 	check_origin || fail "403 Forbidden" "origin_check_failed"
 	read_form
 	action=$(form_val action)
+	load_conf	# keeps processor and dest whatever the action writes
 	case "$action" in
+		voice)	# Audio Processor and/or Destination; the profile stays
+			v=$(form_val processor)
+			if [ -n "$v" ]; then
+				valid_voice proc "$v" || fail "400 Bad Request" "invalid_processor"
+				processor=$v
+			fi
+			v=$(form_val dest)
+			if [ -n "$v" ]; then
+				valid_voice dest "$v" || fail "400 Bad Request" "invalid_dest"
+				dest=$v
+			fi
+			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"
+			apply_dsp
+			emit_status
+			;;
 		save)
 			read_profile_form
 			write_profile "$CONF" || fail "500 Internal Server Error" "config_write_failed"

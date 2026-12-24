@@ -36,12 +36,12 @@ run_cgi() {
 	if [ -n "$body" ]; then
 		printf '%s' "$body" | REQUEST_METHOD="$method" CONTENT_LENGTH="$len" \
 			HTTP_HOST="zp100.test" HTTP_ORIGIN="$origin" \
-			DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" ZP100D_BIN="$FAKE_ZP" ZP100D_SOCK="$WORKDIR/zp.sock" \
+			DSP_VOICING="$ROOT/rootfs-overlay/etc/dsp-voicing.conf" DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" ZP100D_BIN="$FAKE_ZP" ZP100D_SOCK="$WORKDIR/zp.sock" \
 			"$CGI"
 	else
 		REQUEST_METHOD="$method" CONTENT_LENGTH=0 \
 			HTTP_HOST="zp100.test" HTTP_ORIGIN="$origin" \
-			DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" ZP100D_BIN="$FAKE_ZP" ZP100D_SOCK="$WORKDIR/zp.sock" \
+			DSP_VOICING="$ROOT/rootfs-overlay/etc/dsp-voicing.conf" DSP_CONF="$CONF" DSP_PRESET_DIR="$PRESETS" ZP100D_BIN="$FAKE_ZP" ZP100D_SOCK="$WORKDIR/zp.sock" \
 			"$CGI"
 	fi
 }
@@ -93,36 +93,33 @@ printf '%s\n' "$out" | grep -q '"applied":true' || fail "load should apply: $out
 grep -q '^preset=bass$' "$CONF" || fail "bass preset not written"
 pass "load built-in preset"
 
-out=$(run_cgi POST 'action=load&name=bw683s2')
-printf '%s\n' "$out" | grep -q '"preset":"bw683s2"' || fail "load bw683s2 preset: $out"
-printf '%s\n' "$out" | grep -q '"presets":\[[^]]*"bw683s2"' || fail "bw683s2 not listed: $out"
-printf '%s\n' "$out" | grep -q '"applied":true' || fail "bw683s2 should apply: $out"
-for want in bass=0 treble=0 loudness=0 peq1=60:0.0:0.70 peq2=2000:2.5:1.40 peq3=3700:-1.5:2.50 peq4=6000:1.5:2.50 peq5=10000:-2.0:2.00 shaper=0; do
-	grep -qx -- "$want" "$CONF" || fail "bw683s2 $want: $(cat "$CONF")"
+out=$(run_cgi GET)
+printf '%s\n' "$out" | sed '1,/^.\{0,1\}$/d' > "$WORKDIR/get.json"
+for id in flat mc275 quad2 marantz8b st70 none bw683s2 bronze50 radius90hd; do
+	grep -q "{\"id\":\"$id\",\"label\":\"[^\"]*\",\"eq\":\"[0-9.: -]*\"}" "$WORKDIR/get.json" || fail "voicing $id not listed: $out"
 done
-out=$(run_cgi POST 'action=delete&name=bw683s2')
-printf '%s\n' "$out" | grep -q '"ok":false' || fail "built-in bw683s2 deleted: $out"
-pass "load B&W 683 S2 preset"
-
-out=$(run_cgi POST 'action=load&name=bronze50')
-printf '%s\n' "$out" | grep -q '"preset":"bronze50"' || fail "load bronze50 preset: $out"
-printf '%s\n' "$out" | grep -q '"presets":\[[^]]*"bronze50"' || fail "bronze50 not listed: $out"
-for want in bass=0 treble=0 loudness=0 peq1=78:2.5:1.00 peq2=250:0.0:0.70 peq3=1000:0.0:0.70 peq4=4000:0.0:0.70 peq5=12000:0.0:1.00 shaper=0; do
-	grep -qx -- "$want" "$CONF" || fail "bronze50 $want: $(cat "$CONF")"
+printf '%s\n' "$out" | grep -q '"processor":"flat","dest":"none"' || fail "default voicing: $out"
+out=$(run_cgi POST 'action=voice&processor=mc275&dest=bw683s2')
+printf '%s\n' "$out" | grep -q '"processor":"mc275","dest":"bw683s2"' || fail "set voicing: $out"
+printf '%s\n' "$out" | grep -q '"applied":true' || fail "voicing should apply: $out"
+printf '%s\n' "$out" | grep -q '"preset":"bass"' || fail "voicing changed the preset: $out"
+out=$(run_cgi POST 'action=voice&processor=quad2')
+printf '%s\n' "$out" | grep -q '"processor":"quad2","dest":"bw683s2"' || fail "set processor alone: $out"
+for bad in processor=bw683s2 dest=mc275 processor=nope 'dest=.*' 'dest=a|b'; do
+	out=$(run_cgi POST "action=voice&$bad")
+	printf '%s\n' "$out" | grep -q '"error":"invalid_' || fail "bad voicing $bad accepted: $out"
 done
-pass "load Monitor Audio Bronze 50 preset"
-
-out=$(run_cgi POST 'action=load&name=radius90hd')
-printf '%s\n' "$out" | grep -q '"preset":"radius90hd"' || fail "load radius90hd preset: $out"
-printf '%s\n' "$out" | grep -q '"presets":\[[^]]*"radius90hd"' || fail "radius90hd not listed: $out"
-for want in bass=0 treble=0 loudness=0 peq1=55:-4.0:1.00 peq2=110:2.5:1.00 peq3=1000:0.0:0.70 peq4=4000:0.0:0.70 peq5=12000:0.0:1.00 shaper=0; do
-	grep -qx -- "$want" "$CONF" || fail "radius90hd $want: $(cat "$CONF")"
-done
-pass "load Monitor Audio Radius 90HD preset"
+out=$(run_cgi POST "$body")
+printf '%s\n' "$out" | grep -q '"processor":"quad2","dest":"bw683s2"' || fail "save lost the voicing: $out"
+out=$(run_cgi POST 'action=load&name=flat')
+printf '%s\n' "$out" | grep -q '"processor":"quad2","dest":"bw683s2"' || fail "loading a preset lost the voicing: $out"
+grep -qx processor=quad2 "$CONF" && grep -qx dest=bw683s2 "$CONF" || fail "voicing not saved: $(cat "$CONF")"
+pass "audio processor and destination"
 
 out=$(run_cgi POST 'action=save_as&name=Living+Room')
 printf '%s\n' "$out" | grep -q '"ok":true' || fail "save_as not ok: $out"
 [ -f "$PRESETS/Living Room.conf" ] || fail "custom preset file missing"
+grep -q "^processor=\|^dest=" "$PRESETS/Living Room.conf" && fail "custom preset stores the voicing"
 out=$(run_cgi GET)
 printf '%s\n' "$out" | grep -q 'Living Room' || fail "GET missing custom preset: $out"
 pass "save custom preset"
@@ -132,6 +129,7 @@ printf '%s\n' "$out" | grep -q '"preset":"flat"' || fail "reload flat: $out"
 out=$(run_cgi POST 'action=load&name=Living+Room')
 printf '%s\n' "$out" | grep -q '"ok":true' || fail "load custom not ok: $out"
 printf '%s\n' "$out" | grep -q '"preset":"Living Room"' || fail "load custom name: $out"
+printf '%s\n' "$out" | grep -q '"processor":"quad2","dest":"bw683s2"' || fail "custom preset lost the voicing: $out"
 pass "load custom preset"
 
 out=$(run_cgi POST 'action=save&preset=custom&bass=99&treble=0&loudness=0&peq1=1000:0:1&peq2=1000:0:1&peq3=1000:0:1&peq4=1000:0:1&peq5=1000:0:1&shaper=0')
@@ -151,6 +149,15 @@ for want in peq1=60:7.5:0.70 peq2=250:-4.5:0.70 peq3=1000:0.0:0.70 peq4=4000:1.5
 done
 rm -f "$PRESETS/Old.conf"
 pass "old fixed-band profile converts"
+
+cp "$CONF" "$WORKDIR/keep.conf"
+printf 'preset=bw683s2\npeq1=60:0.0:0.70\npeq2=2000:2.5:1.40\npeq3=3700:-1.5:2.50\npeq4=6000:1.5:2.50\npeq5=10000:-2.0:2.00\n' > "$CONF"
+out=$(run_cgi POST 'action=voice&processor=mc275')
+printf '%s\n' "$out" | grep -q '"preset":"flat"' || fail "speaker preset kept: $out"
+printf '%s\n' "$out" | grep -q '"processor":"mc275","dest":"bw683s2"' || fail "speaker preset not moved to dest: $out"
+grep -qx 'peq2=250:0.0:0.70' "$CONF" || fail "speaker filters applied twice: $(cat "$CONF")"
+mv "$WORKDIR/keep.conf" "$CONF"
+pass "speaker preset of 1348 becomes the destination"
 
 out=$(run_cgi POST 'action=save_as&name=Bad/Name' 'http://zp100.test')
 printf '%s\n' "$out" | grep -q '"ok":false' || fail "invalid preset name accepted: $out"

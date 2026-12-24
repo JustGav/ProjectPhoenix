@@ -564,23 +564,23 @@ static long zd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&zd.lock);
 		return zd.state == ZD_RUNNING ? zd_send(cmds, n) : 0;
 	}
-	case ZP100_DSP_SET_EQ: {
-		struct zp100_dsp_eq e;
+	case ZP100_DSP_SET_EQ:
+	case ZP100_DSP_SET_EQ10: {
+		struct zp100_dsp_eq10 e;	/* SET_EQ's struct is its first part */
 		u8 on[ZDSP_EQ_BANDS];
-		s16 c[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS];
-		int b, k;
+		int bands = cmd == ZP100_DSP_SET_EQ ? ZP100_DSP_EQ_BANDS : ZP100_DSP_EQ10_BANDS;
+		int b;
 
-		if (copy_from_user(&e, up, sizeof(e)))
+		BUILD_BUG_ON(ZP100_DSP_EQ10_BANDS != ZDSP_EQ_BANDS);
+		memset(&e, 0, sizeof(e));
+		if (copy_from_user(&e, up, _IOC_SIZE(cmd)))
 			return -EFAULT;
-		if (e.mask & ~((1 << ZDSP_EQ_BANDS) - 1))
+		if (e.mask & ~((1 << bands) - 1))
 			return -EINVAL;
-		for (b = 0; b < ZDSP_EQ_BANDS; b++) {
+		for (b = 0; b < ZDSP_EQ_BANDS; b++)
 			on[b] = (e.mask >> b) & 1;
-			for (k = 0; k < ZDSP_EQ_COEFS; k++)
-				c[b][k] = e.coef[b][k];
-		}
 		mutex_lock(&zd.lock);
-		zdsp_set_eq(&zd.z, on, c);
+		zdsp_set_eq(&zd.z, on, e.coef);
 		ret = (zd.state == ZD_RUNNING && !zd.z.eq_installed) ? -EOPNOTSUPP : 0;
 		mutex_unlock(&zd.lock);
 		return ret;

@@ -334,7 +334,7 @@ The default dashboard password is **`phoenix`**. Change it straight away in the 
 |---|---|
 | **Status** | Speaker name (shared by every player), the app update repository, player on/off switches and priority order, SendSpin pairing |
 | **Audio & Amp** | Volume, mute, input, line-out, subwoofer, standby timer, amplifier and front-panel status |
-| **DSP Profiles** | Bass, treble, loudness, five parametric EQ filters, speaker presets (B&W 683 S2, Monitor Audio Bronze 50 6G and Radius 90HD) and saved profiles |
+| **DSP Profiles** | Bass, treble, loudness, five parametric EQ filters, Audio Processor (valve-amplifier tones), Destination speaker (B&W 683 S2, Monitor Audio Bronze 50 6G and Radius 90HD) and saved profiles |
 | **DAC & DSP** | Cirrus DAC and TI DSP status |
 | **Wi-Fi** | Scan for and join a network (ath5k) |
 | **Credentials** | Dashboard password and the HTTP API key |

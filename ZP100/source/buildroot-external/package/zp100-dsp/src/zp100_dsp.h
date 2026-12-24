@@ -46,12 +46,21 @@ struct zp100_dsp_cmd {
  * given as {b0, b1, b2, -a1, -a2}. Bit n of mask turns band n on. The driver
  * keeps them across a DSP reboot. EOPNOTSUPP: the running DSP program has no
  * EQ (the firmware does not match, or the module has eq=0).
+ * SET_EQ10 is the same with ten biquads; SET_EQ sets the first five and turns
+ * the others off. Drivers before 2026-12-24 have only SET_EQ (ENOTTY).
  */
 #define ZP100_DSP_EQ_BANDS	5
 
 struct zp100_dsp_eq {
 	int32_t mask;
 	int16_t coef[ZP100_DSP_EQ_BANDS][5];
+};
+
+#define ZP100_DSP_EQ10_BANDS	10
+
+struct zp100_dsp_eq10 {
+	int32_t mask;
+	int16_t coef[ZP100_DSP_EQ10_BANDS][5];
 };
 
 #define ZP100_DSP_IOC		'Z'
@@ -62,6 +71,7 @@ struct zp100_dsp_eq {
 #define ZP100_DSP_GET_VOLUME	_IOR(ZP100_DSP_IOC, 21, int32_t)
 #define ZP100_DSP_SET_VOLUME	_IOW(ZP100_DSP_IOC, 22, struct zp100_dsp_volume)
 #define ZP100_DSP_SET_EQ	_IOW(ZP100_DSP_IOC, 70, struct zp100_dsp_eq)
+#define ZP100_DSP_SET_EQ10	_IOW(ZP100_DSP_IOC, 71, struct zp100_dsp_eq10)
 #define ZP100_DSP_RAW_CMD	_IOWR(ZP100_DSP_IOC, 64, struct zp100_dsp_cmd)	/* CAP_SYS_ADMIN */
 
 #endif

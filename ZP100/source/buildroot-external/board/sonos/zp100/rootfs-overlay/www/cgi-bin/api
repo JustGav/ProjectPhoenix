@@ -243,7 +243,7 @@ method="${REQUEST_METHOD:-GET}"
 case "$route" in
 /|/index)
 	hdr "200 OK"
-	printf '%s\n' '{"ok":true,"endpoints":["/cgi-bin/api/status","/cgi-bin/api/volume","/cgi-bin/api/mute","/cgi-bin/api/amp","/cgi-bin/api/sub","/cgi-bin/api/input","/cgi-bin/api/standby","/cgi-bin/api/lineout","/cgi-bin/api/linein","/cgi-bin/api/temps","/cgi-bin/api/sendspin","/cgi-bin/api/sendspin/name","/cgi-bin/api/sendspin/port","/cgi-bin/api/sendspin/url","/cgi-bin/api/sendspin/unpaired","/cgi-bin/api/sendspin/enabled","/cgi-bin/api/dsp","/cgi-bin/api/dsp/presets","/cgi-bin/api/dsp/preset","/cgi-bin/api/dsp/bass","/cgi-bin/api/dsp/treble","/cgi-bin/api/dsp/loudness","/cgi-bin/api/dsp/peq1","/cgi-bin/api/dsp/peq2","/cgi-bin/api/dsp/peq3","/cgi-bin/api/dsp/peq4","/cgi-bin/api/dsp/peq5","/cgi-bin/api/dsp/shaper","/cgi-bin/api/dsp/save_as","/cgi-bin/api/dsp/delete"]}'
+	printf '%s\n' '{"ok":true,"endpoints":["/cgi-bin/api/status","/cgi-bin/api/volume","/cgi-bin/api/mute","/cgi-bin/api/amp","/cgi-bin/api/sub","/cgi-bin/api/input","/cgi-bin/api/standby","/cgi-bin/api/lineout","/cgi-bin/api/linein","/cgi-bin/api/temps","/cgi-bin/api/sendspin","/cgi-bin/api/sendspin/name","/cgi-bin/api/sendspin/port","/cgi-bin/api/sendspin/url","/cgi-bin/api/sendspin/unpaired","/cgi-bin/api/sendspin/enabled","/cgi-bin/api/dsp","/cgi-bin/api/dsp/presets","/cgi-bin/api/dsp/preset","/cgi-bin/api/dsp/bass","/cgi-bin/api/dsp/treble","/cgi-bin/api/dsp/loudness","/cgi-bin/api/dsp/peq1","/cgi-bin/api/dsp/peq2","/cgi-bin/api/dsp/peq3","/cgi-bin/api/dsp/peq4","/cgi-bin/api/dsp/peq5","/cgi-bin/api/dsp/shaper","/cgi-bin/api/dsp/processor","/cgi-bin/api/dsp/dest","/cgi-bin/api/dsp/save_as","/cgi-bin/api/dsp/delete"]}'
 	;;
 /status)
 	[ "$method" = GET ] || fail "405 Method Not Allowed" "method_not_allowed"
@@ -403,6 +403,21 @@ case "$route" in
 		read_body
 		val=$(body_val)
 		save_dsp_field "$field" "$val"
+	else
+		fail "405 Method Not Allowed" "method_not_allowed"
+	fi
+	;;
+/dsp/processor|/dsp/dest)
+	field=${route#/dsp/}
+	if [ "$method" = GET ]; then
+		cur=$(dsp_payload "$(dsp_call GET)")
+		hdr "200 OK"
+		printf '{"ok":true,"%s":"%s"}\n' "$field" "$(dsp_field "$cur" "$field")"
+	elif [ "$method" = POST ]; then
+		read_body
+		val=$(body_val)
+		case "$val" in ''|*[!a-z0-9]*) fail "400 Bad Request" "invalid_$field" ;; esac
+		emit_dsp POST "action=voice&$field=$val"
 	else
 		fail "405 Method Not Allowed" "method_not_allowed"
 	fi

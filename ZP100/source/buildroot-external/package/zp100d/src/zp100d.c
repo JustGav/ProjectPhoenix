@@ -825,8 +825,9 @@ static int dsp_push_tone(int32_t bass, int32_t treble)
 
 /*
  * Parametric EQ: peq1= .. peq5= in dsp.conf, each "freq:gain:q" (50..16000 Hz,
- * -15.0..15.0 dB, Q 0.3..10; gain 0 = off). Five is all the DSP RAM of the EQ
- * patch holds. eq60= .. eq12k= (steps of 1.5 dB) are the fixed bands of older
+ * -15.0..15.0 dB, Q 0.3..10; gain 0 = off). processor= and dest= add the filters
+ * of an amplifier and a speaker from dsp-voicing.conf. The DSP holds ten filters
+ * in all (five with an older driver); the speaker's go in first. eq60= .. eq12k= (steps of 1.5 dB) are the fixed bands of older
  * profiles and set the same five filters.
  * Each filter is an RBJ peaking biquad that the zp100_dsp driver runs inside
  * the DSP after the stock tone stages (its EQ patch). The DSP's biquad takes Q14
@@ -837,9 +838,12 @@ static int dsp_push_tone(int32_t bass, int32_t treble)
  * is why 50 Hz is the lowest frequency. No libm. This ABI must match
  * package/zp100-dsp/src/zp100_dsp.h.
  */
-#define ZP100_EQ_BANDS 5
+#define ZP100_EQ_BANDS 5		/* the user's own, and all an older driver takes */
+#define ZP100_EQ_TOTAL 10
 struct zp100_dsp_eq { int32_t mask; int16_t coef[ZP100_EQ_BANDS][5]; };
+struct zp100_dsp_eq10 { int32_t mask; int16_t coef[ZP100_EQ_TOTAL][5]; };
 #define ZP100_DSP_SET_EQ _IOW('Z', 70, struct zp100_dsp_eq)
+#define ZP100_DSP_SET_EQ10 _IOW('Z', 71, struct zp100_dsp_eq10)
 
 #define EQ_FS 44100.0
 #define EQ_FMIN 50
@@ -1006,29 +1010,92 @@ static void dsp_read_eq(struct eq_filter flt[ZP100_EQ_BANDS])
 	fclose(f);
 }
 
-/* "ok", "unsupported" (the DSP program has no EQ, or an old driver) or "unavailable".
- * *skipped: filters left out because their coefficients do not fit. */
-static const char *dsp_push_eq(const struct eq_filter flt[ZP100_EQ_BANDS], int *mask_out, int *skipped)
-{
-	struct zp100_dsp_eq e;
-	int b, fd, rc, err;
+#define EQ_VOICE_MAX 4
 
-	memset(&e, 0, sizeof(e));
-	*skipped = 0;
-	for (b = 0; b < ZP100_EQ_BANDS; b++) {
-		if (flt[b].tenths == 0) continue;
-		if (eq_filter_coef(&flt[b], e.coef[b]))
-			e.mask |= 1 << b;
-		else {
-			memset(e.coef[b], 0, sizeof(e.coef[b]));
-			*skipped |= 1 << b;
+/* The filters of "kind|id|label|f:g:q f:g:q ..." in dsp-voicing.conf; the number found. */
+static int eq_voice(const char *kind, const char *id, struct eq_filter out[EQ_VOICE_MAX])
+{
+	const char *path = getenv("ZP100D_DSP_VOICING");
+	char line[256], *k, *i, *v, *t, *sp;
+	FILE *f = fopen(path && path[0] ? path : "/etc/dsp-voicing.conf", "r");
+	int n = 0;
+
+	if (!f) return 0;
+	while (n == 0 && fgets(line, sizeof(line), f)) {
+		k = line;
+		if (*k == '#' || !(i = strchr(k, '|'))) continue;
+		*i++ = 0;
+		if (!(v = strchr(i, '|'))) continue;
+		*v++ = 0;
+		if (strcmp(k, kind) != 0 || strcmp(i, id) != 0 || !(v = strchr(v, '|'))) continue;
+		for (t = strtok_r(v + 1, " \r\n", &sp); t && n < EQ_VOICE_MAX; t = strtok_r(NULL, " \r\n", &sp)) {
+			eq_parse(t, &out[n]);
+			if (out[n].tenths) n++;
 		}
 	}
-	*mask_out = e.mask;
+	fclose(f);
+	return n;
+}
+
+struct eq_result { int used, skipped, full; char processor[24], dest[24]; };
+
+/*
+ * Speaker, amplifier, then the user's filters, to the DSP. "ok", "unsupported"
+ * (the DSP program has no EQ, or an old driver) or "unavailable". skipped/full:
+ * bit n = the user's filter n+1 is left out because its coefficients do not
+ * fit / because the DSP has no filter left.
+ */
+static const char *dsp_push_eq(const struct eq_filter user[ZP100_EQ_BANDS], struct eq_result *r)
+{
+	struct eq_filter v[2 * EQ_VOICE_MAX];
+	struct zp100_dsp_eq10 e;
+	struct zp100_dsp_eq old;
+	char line[96];
+	int b, n, fd, rc, err, slot[ZP100_EQ_BANDS];
+	FILE *f = fopen(dsp_conf_path(), "r");
+
+	memset(&e, 0, sizeof(e));
+	memset(r, 0, sizeof(*r));
+	while (f && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (strncmp(line, "processor=", 10) == 0)
+			snprintf(r->processor, sizeof(r->processor), "%.23s", line + 10);
+		else if (strncmp(line, "dest=", 5) == 0)
+			snprintf(r->dest, sizeof(r->dest), "%.23s", line + 5);
+	}
+	if (f) fclose(f);
+	n = eq_voice("dest", r->dest, v);
+	n += eq_voice("proc", r->processor, v + n);
+	for (b = 0; b < n; b++)
+		if (r->used < ZP100_EQ_TOTAL && eq_filter_coef(&v[b], e.coef[r->used])) r->used++;
+	for (b = 0; b < ZP100_EQ_BANDS; b++) {
+		int16_t c[5];
+
+		slot[b] = -1;
+		if (user[b].tenths == 0) continue;
+		if (!eq_filter_coef(&user[b], c)) r->skipped |= 1 << b;
+		else if (r->used == ZP100_EQ_TOTAL) r->full |= 1 << b;
+		else {
+			memcpy(e.coef[r->used], c, sizeof(c));
+			slot[b] = r->used++;
+		}
+	}
+	if (r->used < ZP100_EQ_TOTAL)	/* a filter that did not fit may have left a trace */
+		memset(e.coef[r->used], 0, sizeof(e.coef[0]) * (size_t)(ZP100_EQ_TOTAL - r->used));
+	e.mask = (1 << r->used) - 1;
 	fd = open(ZP100_DSP_DEV, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) return "unavailable";
-	rc = ioctl(fd, ZP100_DSP_SET_EQ, &e);
+	rc = ioctl(fd, ZP100_DSP_SET_EQ10, &e);
 	err = errno;
+	if (rc != 0 && err == ENOTTY) {	/* older driver: the first five */
+		old.mask = e.mask & ((1 << ZP100_EQ_BANDS) - 1);
+		memcpy(old.coef, e.coef, sizeof(old.coef));
+		for (b = 0; b < ZP100_EQ_BANDS; b++)
+			if (slot[b] >= ZP100_EQ_BANDS) r->full |= 1 << b;
+		if (r->used > ZP100_EQ_BANDS) r->used = ZP100_EQ_BANDS;
+		rc = ioctl(fd, ZP100_DSP_SET_EQ, &old);
+		err = errno;
+	}
 	close(fd);
 	if (rc == 0) return "ok";
 	return (err == EOPNOTSUPP || err == ENOTTY) ? "unsupported" : "unavailable";
@@ -1279,18 +1346,19 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 		 * /cgi-bin/dsp after it saves bass/treble. */
 		int32_t bass, treble, loudness;
 		struct eq_filter flt[ZP100_EQ_BANDS];
-		int b, mask = 0, skipped = 0, ok;
+		struct eq_result r;
+		int b, ok;
 		size_t off;
 		const char *eq;
 
 		dsp_read_profile(&bass, &treble, &loudness);
 		dsp_read_eq(flt);
 		ok = dsp_push_tone(bass, treble) == 0 && dsp_push_volume(s) == 0;
-		eq = dsp_push_eq(flt, &mask, &skipped);
+		eq = dsp_push_eq(flt, &r);
 		off = (size_t)snprintf(resp, rcap, "{\"ok\":%s,%s\"bass\":%d,\"treble\":%d,\"loudness\":%d,"
-			 "\"eq\":\"%s\",\"eq_mask\":%d,\"eq_skipped\":%d,\"peq\":[",
+			 "\"eq\":\"%s\",\"processor\":\"%s\",\"dest\":\"%s\",\"eq_used\":%d,\"eq_skipped\":%d,\"eq_full\":%d,\"peq\":[",
 			 ok ? "true" : "false", ok ? "" : "\"error\":\"dsp_unavailable\",",
-			 (int)bass, (int)treble, (int)loudness, eq, mask, skipped);
+			 (int)bass, (int)treble, (int)loudness, eq, r.processor, r.dest, r.used, r.skipped, r.full);
 		for (b = 0; b < ZP100_EQ_BANDS && off < rcap; b++)
 			off += (size_t)snprintf(resp + off, rcap - off, "%s\"%.0f:%.1f:%.2f\"", b ? "," : "",
 						flt[b].f0, flt[b].tenths / 10.0, flt[b].q);
