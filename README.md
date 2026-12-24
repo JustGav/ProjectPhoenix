@@ -14,6 +14,8 @@ This repository holds the built firmware, the apps, the ESP32 probe firmware and
 
 > **Not affiliated with Sonos, Inc.** "Sonos" and "ZonePlayer" are trademarks of Sonos, Inc. and are used here only to name the hardware this firmware runs on. Installing it erases the speaker's stock firmware. You do this at your own risk.
 
+**Have an Android TV box?** [SendSpin TV Source](AndroidTV/README.md) sends its sound to SendSpin speakers, including the ZP100.
+
 ![Project Phoenix dashboard](docs/images/dashboard-overview.png)
 
 ---
@@ -52,6 +54,8 @@ ZP100/
   tools/      PC tools: payload server, install0 config and loader, layout, DSP extract and install
   source/     what the GPL requires: Buildroot external tree, kernel patches
               and configs, BusyBox config, package versions
+AndroidTV/    SendSpin TV Source, an Android TV app that sends a TV box's sound to
+              SendSpin speakers: the APK and its instructions
 docs/images/  wiring diagrams and dashboard screenshots used in this README
 ```
 
@@ -467,5 +471,7 @@ The firmware image contains open-source software, including the Linux kernel and
 Upstream sources are available from [buildroot.org](https://buildroot.org/downloads/) and from each project's release archives.
 
 The ESP32 probe firmware is built with ESP-IDF (Apache-2.0).
+
+The Android TV app's open-source libraries are listed in [`AndroidTV/LICENSES.txt`](AndroidTV/LICENSES.txt).
 
 The DSP program and tables belong to Sonos and are not distributed here (see [§11](#11-the-dsp-firmware)). No Sonos or Apple keys or certificates are included: Chromecast and AirPlay keys are generated on each speaker.
