@@ -253,5 +253,16 @@ out=$(run_api POST /sendspin/enabled ui-key-456 'value=1')
 printf '%s\n' "$out" | grep -q '"enabled":true' || fail "POST sendspin enable: $out"
 pass "POST sendspin enable"
 
+# Low delay, and saving through the API keeps the settings it does not show
+echo 'pairing=1' >> "$SSCONF"
+out=$(run_api POST /sendspin/lowdelay ui-key-456 'value=1')
+printf '%s\n' "$out" | grep -q '"lowdelay":true' || fail "POST lowdelay: $out"
+out=$(run_api GET /sendspin/lowdelay ui-key-456)
+printf '%s\n' "$out" | grep -q '"lowdelay":true' || fail "GET lowdelay: $out"
+run_api POST /sendspin/unpaired ui-key-456 'value=1' >/dev/null
+grep -q '^lowdelay=1$' "$SSCONF" || fail "API save dropped lowdelay: $(cat "$SSCONF")"
+grep -q '^pairing=1$' "$SSCONF" || fail "API save dropped pairing: $(cat "$SSCONF")"
+pass "sendspin lowdelay, pairing kept"
+
 echo "ALL_API_CGI_TESTS_PASSED"
 

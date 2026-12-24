@@ -57,6 +57,8 @@ unpaired=1
 # Pairing is off until turned on from the dashboard. When on, each pairing attempt shows a
 # new six-digit code here, read from the player's status file.
 pairing=0
+# Low delay holds less audio, so live inputs play sooner but network hiccups are heard sooner.
+lowdelay=0
 enabled=1
 
 load_conf() {
@@ -69,6 +71,7 @@ load_conf() {
 			url=*) url=${line#url=} ;;
 			unpaired=*) unpaired=${line#unpaired=} ;;
 			pairing=*) pairing=${line#pairing=} ;;
+			lowdelay=*) lowdelay=${line#lowdelay=} ;;
 			enabled=*) enabled=${line#enabled=} ;;
 		esac
 	done < "$CONF"
@@ -98,6 +101,8 @@ emit_status() {
 	[ "$enabled" = "1" ] && enabled_json=true
 	pairing_json=false
 	[ "$pairing" = "1" ] && pairing_json=true
+	lowdelay_json=false
+	[ "$lowdelay" = "1" ] && lowdelay_json=true
 	pstate=off; code=""; pserver=""; preason=""; session=none; sname=""
 	if [ "$running" = true ] && [ -r "$STATUS" ]; then
 		pstate=$(status_val pairing_state); code=$(status_val pairing_code | tr -cd '0-9')
@@ -107,9 +112,9 @@ emit_status() {
 	[ -n "$pstate" ] || pstate=off
 	[ -n "$session" ] || session=none
 	hdr "200 OK"
-	printf '{"ok":true,"installed":%s,"running":%s,"playing":%s,"enabled":%s,"name":"%s","port":%s,"url":"%s","unpaired":%s,"pairing":%s,"pairing_state":"%s","pairing_code":"%s","pairing_server":"%s","pairing_reason":"%s","session":"%s","server_name":"%s","paired_count":%s,"paired_name":"%s"}\n' \
+	printf '{"ok":true,"installed":%s,"running":%s,"playing":%s,"enabled":%s,"name":"%s","port":%s,"url":"%s","unpaired":%s,"pairing":%s,"lowdelay":%s,"pairing_state":"%s","pairing_code":"%s","pairing_server":"%s","pairing_reason":"%s","session":"%s","server_name":"%s","paired_count":%s,"paired_name":"%s"}\n' \
 		"$installed" "$running" "$playing" "$enabled_json" "$(json_esc "$name")" "$(json_esc "$port")" \
-		"$(json_esc "$url")" "$unpaired_json" "$pairing_json" "$(json_esc "$pstate")" "$code" \
+		"$(json_esc "$url")" "$unpaired_json" "$pairing_json" "$lowdelay_json" "$(json_esc "$pstate")" "$code" \
 		"$(json_esc "$pserver")" "$(json_esc "$preason")" "$(json_esc "$session")" "$(json_esc "$sname")" \
 		"$(paired_count)" "$(json_esc "$(head -c 64 "$STATE_DIR/paired_name" 2>/dev/null)")"
 }
@@ -179,6 +184,7 @@ POST)
 	url_in=$(form_val url)
 	unpaired_in=$(form_val unpaired)
 	pairing_in=$(form_val pairing)
+	lowdelay_in=$(form_val lowdelay)
 	enabled_in=$(form_val enabled)
 	# Each field is optional; the speaker name normally comes from /cgi-bin/name.
 	[ -n "$name_in" ] && name=$name_in
@@ -186,14 +192,17 @@ POST)
 	has_field url && url=$url_in
 	has_field unpaired && unpaired=$unpaired_in
 	has_field pairing && pairing=$pairing_in
+	has_field lowdelay && lowdelay=$lowdelay_in
 	[ -n "$enabled_in" ] && enabled=$enabled_in
 	[ -n "$unpaired" ] || unpaired=1
 	[ -n "$pairing" ] || pairing=0
+	[ -n "$lowdelay" ] || lowdelay=0
 	valid_name "$name" || fail "400 Bad Request" "invalid_name"
 	valid_port "$port" || fail "400 Bad Request" "invalid_port"
 	valid_url "$url" || fail "400 Bad Request" "invalid_url"
 	case "$unpaired" in 0|1) ;; *) fail "400 Bad Request" "invalid_unpaired" ;; esac
 	case "$pairing" in 0|1) ;; *) fail "400 Bad Request" "invalid_pairing" ;; esac
+	case "$lowdelay" in 0|1) ;; *) fail "400 Bad Request" "invalid_lowdelay" ;; esac
 	case "$enabled" in 0|1) ;; *) fail "400 Bad Request" "invalid_enabled" ;; esac
 	mkdir -p "$(dirname "$CONF")"
 	tmp="${CONF}.tmp"
@@ -204,6 +213,7 @@ POST)
 		echo "url=$url"
 		echo "unpaired=$unpaired"
 		echo "pairing=$pairing"
+		echo "lowdelay=$lowdelay"
 		echo "enabled=$enabled"
 	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
 	mv "$tmp" "$CONF" || fail "500 Internal Server Error" "config_write_failed"

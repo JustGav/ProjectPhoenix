@@ -93,6 +93,8 @@ ss_name="Sonos ZP100"
 ss_port=8927
 ss_url=""
 ss_unpaired=0
+ss_pairing=0
+ss_lowdelay=0
 ss_enabled=1
 
 load_ss() {
@@ -104,6 +106,8 @@ load_ss() {
 			port=*) ss_port=${line#port=} ;;
 			url=*) ss_url=${line#url=} ;;
 			unpaired=*) ss_unpaired=${line#unpaired=} ;;
+			pairing=*) ss_pairing=${line#pairing=} ;;
+			lowdelay=*) ss_lowdelay=${line#lowdelay=} ;;
 			enabled=*) ss_enabled=${line#enabled=} ;;
 		esac
 	done < "$SSCONF"
@@ -119,6 +123,8 @@ save_ss() {
 		echo "port=$ss_port"
 		echo "url=$ss_url"
 		echo "unpaired=$ss_unpaired"
+		echo "pairing=$ss_pairing"
+		echo "lowdelay=$ss_lowdelay"
 		echo "enabled=$ss_enabled"
 	} > "$tmp" || fail "500 Internal Server Error" "config_write_failed"
 	mv "$tmp" "$SSCONF" || fail "500 Internal Server Error" "config_write_failed"
@@ -135,12 +141,14 @@ emit_ss() {
 	load_ss
 	unpaired_json=false
 	[ "$ss_unpaired" = "1" ] && unpaired_json=true
+	lowdelay_json=false
+	[ "$ss_lowdelay" = "1" ] && lowdelay_json=true
 	enabled_json=false
 	[ "$ss_enabled" = "1" ] && enabled_json=true
 	hdr "200 OK"
-	printf '{"ok":true,"name":"%s","port":%s,"url":"%s","unpaired":%s,"enabled":%s}\n' \
+	printf '{"ok":true,"name":"%s","port":%s,"url":"%s","unpaired":%s,"lowdelay":%s,"enabled":%s}\n' \
 		"$(json_esc "$ss_name")" "$(json_esc "$ss_port")" "$(json_esc "$ss_url")" \
-		"$unpaired_json" "$enabled_json"
+		"$unpaired_json" "$lowdelay_json" "$enabled_json"
 }
 
 valid_bool() {
@@ -337,16 +345,18 @@ case "$route" in
 	elif [ "$method" = POST ]; then
 		read_body
 		load_ss
-		# Optional fields: name, port, url, unpaired, or value for a single field via PATH
+		# Optional fields: name, port, url, unpaired, lowdelay, enabled, or value for a single field via PATH
 		name=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^name=//p' | head -n 1)
 		port=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^port=//p' | head -n 1)
 		url=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^url=//p' | head -n 1)
 		unpaired=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^unpaired=//p' | head -n 1)
+		lowdelay=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^lowdelay=//p' | head -n 1)
 		enabled=$(printf '%s' "$BODY" | tr '&' '\n' | sed -n 's/^enabled=//p' | head -n 1)
 		[ -n "$name" ] && ss_name=$(urldecode "$name")
 		[ -n "$port" ] && ss_port=$(urldecode "$port")
 		[ -n "$url" ] && ss_url=$(urldecode "$url")
 		[ -n "$unpaired" ] && ss_unpaired=$(norm_bool "$(urldecode "$unpaired")")
+		[ -n "$lowdelay" ] && ss_lowdelay=$(norm_bool "$(urldecode "$lowdelay")")
 		[ -n "$enabled" ] && ss_enabled=$(norm_bool "$(urldecode "$enabled")")
 		save_ss
 		emit_ss
@@ -430,7 +440,7 @@ case "$route" in
 	action=${route#/dsp/}
 	emit_dsp POST "action=${action}&name=$(printf '%s' "$val" | sed 's/ /+/g')"
 	;;
-/sendspin/name|/sendspin/port|/sendspin/url|/sendspin/unpaired|/sendspin/enabled)
+/sendspin/name|/sendspin/port|/sendspin/url|/sendspin/unpaired|/sendspin/lowdelay|/sendspin/enabled)
 	field=${route#/sendspin/}
 	load_ss
 	if [ "$method" = GET ]; then
@@ -441,6 +451,10 @@ case "$route" in
 			unpaired)
 				u=false; [ "$ss_unpaired" = "1" ] && u=true
 				hdr "200 OK"; printf '{"ok":true,"unpaired":%s}\n' "$u"
+				;;
+			lowdelay)
+				l=false; [ "$ss_lowdelay" = "1" ] && l=true
+				hdr "200 OK"; printf '{"ok":true,"lowdelay":%s}\n' "$l"
 				;;
 			enabled)
 				e=false; [ "$ss_enabled" = "1" ] && e=true
@@ -464,6 +478,10 @@ case "$route" in
 			unpaired)
 				valid_bool "$val" || fail "400 Bad Request" "invalid_bool"
 				ss_unpaired=$(norm_bool "$val")
+				;;
+			lowdelay)
+				valid_bool "$val" || fail "400 Bad Request" "invalid_bool"
+				ss_lowdelay=$(norm_bool "$val")
 				;;
 			enabled)
 				valid_bool "$val" || fail "400 Bad Request" "invalid_bool"

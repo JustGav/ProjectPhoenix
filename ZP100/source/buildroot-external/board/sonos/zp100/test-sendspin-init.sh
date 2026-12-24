@@ -11,7 +11,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
 mkdir "$W/bin" "$W/mdns"
-printf '#!/bin/sh\nexec sleep 60\n' > "$W/bin/player"
+printf '#!/bin/sh\necho "$*" > "%s/args"\nexec sleep 60\n' "$W" > "$W/bin/player"
 printf '#!/bin/sh\necho "$*" >> "%s/hup"\n' "$W" > "$W/bin/killall"
 # Some BusyBox builds have no start-stop-daemon; the script only uses -K -p FILE.
 command -v start-stop-daemon >/dev/null 2>&1 || {
@@ -40,6 +40,7 @@ case "$out" in *OK*) ;; *) fail "start: $out" ;; esac
 sleep 1.2
 [ ! -f "$AD" ] || fail "advertised before the port was listening"
 pass "no advert before the port listens"
+grep -q -- " -L " "$W/args" && fail "low delay passed while off: $(cat "$W/args")"
 
 printf '%s\n%s\n%s\n' "$HDR" "$OTHER" "$LISTEN" > "$W/tcp"
 sleep 0.9
@@ -95,5 +96,11 @@ printf '%s\n%s\n' "$HDR" "$LISTEN" > "$W/tcp"
 "$W/init" start >/dev/null; sleep 0.8
 [ ! -f "$AD" ] || fail "advertised with a server URL set"
 pass "no advert with a server URL"
+
+"$W/init" stop >/dev/null
+printf 'name=Test\nport=8927\nlowdelay=1\nenabled=1\n' > "$W/conf"
+"$W/init" start >/dev/null; sleep 0.3
+grep -q -- ' -L 150$' "$W/args" || fail "low delay not passed: $(cat "$W/args")"
+pass "low delay asks the player for a 150 ms buffer"
 
 echo "ALL_SENDSPIN_INIT_TESTS_PASSED"

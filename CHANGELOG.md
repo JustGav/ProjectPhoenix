@@ -4,6 +4,17 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.24-2008
+
+**A low-delay switch for live sources such as a TV, and steadier SendSpin playback.** Update from the dashboard's **Firmware** card. Updating the SendSpin app alone gives you the steadier playback but not the switch.
+
+- **Low delay.** The **Status** card has a new switch, **SendSpin: low delay**. When it is on, the speaker asks the server to keep 150 ms of audio in hand instead of 500 ms, so live sources play sooner. It starts off. Weak Wi-Fi may cause dropouts with it on; if so, turn it off. Changing it restarts SendSpin, so a playing stream stops. In a group, turn it on for every speaker: one with the longer buffer may hold the others back.
+- **What it does not change.** Music Assistant keeps its own buffer of about 500 ms for live sources, so the speaker still plays behind the TV.
+- **Steadier playback.** The player misjudged its position by up to 13 ms and skipped to catch up, several times in 20 seconds in some checks with a TV as the source. This is fixed with low delay on or off.
+- **Line In in a group.** A speaker sharing its line-in while also in the group playing it lost its connection every 13 to 17 seconds, heard as dropouts on the whole group. It now stays connected.
+- **API.** `/cgi-bin/api/sendspin` has a `lowdelay` field, and saving through the API no longer turns pairing off.
+- Tested on one speaker with a TV box as the source and low delay on: no skips or dropouts in about 45 seconds once playback had settled. Low delay was not tested with groups or weak Wi-Fi, and the delay itself was not measured.
+
 ## 2026.12.24-1645
 
 **Line In works, with a fast path to the speaker and sharing to Music Assistant.** Update from the dashboard's **Firmware** card. The DSP driver changed, so updating the apps alone is not enough.
@@ -15,6 +26,7 @@ From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware 
 - **Standby.** A speaker sending its line-in to Music Assistant stays awake, even when it is not playing anything itself.
 - Tested on one speaker with music on the line-in: clean by ear through the fast path and on a second speaker through Music Assistant. The line-in arrives at 44.1 kHz with no gaps. The SendSpin app uses about 44% of the CPU while it sends the line-in.
 
+## 2026.12.24-1534
 
 **Music Assistant follows a speaker that changes address.** Update from the dashboard's **Firmware** card. Only the startup scripts changed; the apps are the same as 1436.
 

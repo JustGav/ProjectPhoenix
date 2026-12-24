@@ -5,6 +5,7 @@
 #include "sendspin/client.h"
 #include "sendspin/player_role.h"
 #include "sendspin/source_role.h"
+#include "zp100_play_clock.h"
 #include "zp100_state_store.h"
 
 #include <atomic>
@@ -205,6 +206,9 @@ struct PcmSink {
     uint64_t total_frames = 0;
     bool device = false;
     bool have_delay = true;  // cleared when the device does not answer GET_DELAY
+    // Line-in has the output (zp100d input_playing=linein): the driver holds every other writer.
+    // Audio is then dropped; waiting would fill the receive buffer and close the connection.
+    std::atomic<bool> line_in_playing{false};
 
     // Microseconds of audio still queued ahead of the speaker, 0 when unknown.
     int64_t queued_us(const AudioFormat& fmt) {
@@ -226,7 +230,7 @@ struct PcmSink {
         struct stat st {};
         const bool dev = ::stat(path.c_str(), &st) == 0 && S_ISCHR(st.st_mode);
         device = dev;
-        fd = dev ? ::open(path.c_str(), O_WRONLY | O_CLOEXEC)
+        fd = dev ? ::open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC)
                  : ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd < 0) {
             std::perror("zp100-sendspin: open sink");
@@ -249,9 +253,17 @@ struct PcmSink {
                                               fmt.bits_per_sample == 16))) {
             const uint8_t* p = pcm.data();
             size_t rem = pcm.size();
-            while (rem > 0) {
+            while (rem > 0 && !line_in_playing.load()) {
                 ssize_t n = ::write(fd, p, rem);
-                if (n <= 0) break;
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) {
+                    // EAGAIN: queue full, or line-in just took the output. Anything else (the
+                    // DSP is stopped or booting): drop this block, without spinning.
+                    const bool wait = n < 0 && errno == EAGAIN;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    if (wait) continue;
+                    break;
+                }
                 p += n;
                 rem -= static_cast<size_t>(n);
             }
@@ -268,6 +280,7 @@ struct PcmSink {
 struct Zp100PlayerListener : PlayerRoleListener {
     PcmSink& sink;
     PlayerRole& player;
+    zp100::PlayClock play_clock;
     int64_t last_wake_us = 0;
 
     Zp100PlayerListener(PcmSink& s, PlayerRole& p) : sink(s), player(p) {}
@@ -280,8 +293,16 @@ struct Zp100PlayerListener : PlayerRoleListener {
             // The library wants the time these frames finish playing: after everything still
             // queued in the driver and DSP. Reporting the write time instead made the sync loop
             // chase the queue's fill level and hard-correct every few seconds (audible skips).
-            player.notify_audio_played(static_cast<uint32_t>(written / bpf),
-                                       monotonic_us() + sink.queued_us(format));
+            // PlayClock takes out the steps in the driver's figure. The queue is read before the
+            // clock: a pause in between then only makes the reading late, which it ignores.
+            const uint32_t frames = static_cast<uint32_t>(written / bpf);
+            int64_t end_us = sink.queued_us(format);
+            end_us += monotonic_us();
+            if (sink.device && format.sample_rate != 0) {
+                end_us = play_clock.update(
+                    static_cast<int64_t>(frames) * 1000000 / format.sample_rate, end_us);
+            }
+            player.notify_audio_played(frames, end_us);
         }
         int64_t now = monotonic_us();
         if (now - last_wake_us >= 1000000) {
@@ -290,6 +311,8 @@ struct Zp100PlayerListener : PlayerRoleListener {
         }
         return written;
     }
+
+    bool discard_audio() override { return sink.line_in_playing.load(); }
 
     void on_stream_start() override {
         std::fprintf(stderr, "zp100-sendspin: stream start\n");
@@ -486,6 +509,8 @@ void print_usage(const char* prog) {
                  "  -o PATH   PCM audio sink path (file/FIFO/device, or 'null'; default: null)\n"
                  "  -a        Allow unpaired access\n"
                  "  -P        Allow pairing: show a six-digit code per attempt on the dashboard\n"
+                 "  -L MS     Audio to hold ahead of playback, 50-5000 ms (default: 500). Less is a shorter\n"
+                 "            delay on live inputs, with less cover for network hiccups\n"
                  "  -N        No line-in source (by default the line-in is offered to the server)\n"
                  "  -t SECS   Auto-exit after SECS seconds (0 = run until SIGINT/SIGTERM)\n"
                  "  -v        Verbose logging\n"
@@ -506,11 +531,12 @@ int main(int argc, char** argv) {
     bool unpaired = false;
     bool pairing = false;
     bool line_source = true;
+    int buffer_ms = PlayerRoleConfig::DEFAULT_MIN_BUFFER_MS;
     int run_secs = 0;
     LogLevel log_level = LogLevel::INFO;
 
     int opt;
-    while ((opt = getopt(argc, argv, "n:p:u:o:aPNt:vh")) != -1) {
+    while ((opt = getopt(argc, argv, "n:p:u:o:aPNL:t:vh")) != -1) {
         switch (opt) {
             case 'n': name = optarg; break;
             case 'p': port = static_cast<uint16_t>(std::strtoul(optarg, nullptr, 10)); break;
@@ -519,6 +545,13 @@ int main(int argc, char** argv) {
             case 'a': unpaired = true; break;
             case 'P': pairing = true; break;
             case 'N': line_source = false; break;
+            case 'L':
+                buffer_ms = std::atoi(optarg);
+                if (buffer_ms < 50 || buffer_ms > 5000) {
+                    std::fprintf(stderr, "zp100-sendspin: -L needs 50 to 5000 ms\n");
+                    return 1;
+                }
+                break;
             case 't': run_secs = std::atoi(optarg); break;
             case 'v': log_level = LogLevel::VERBOSE; break;
             case 'h': print_usage(argv[0]); return 0;
@@ -566,6 +599,8 @@ int main(int argc, char** argv) {
     client.set_unpaired_access_enabled(unpaired);
 
     PlayerRoleConfig pcfg;
+    // Live inputs play this far behind the server; in a group the largest one can hold all back.
+    pcfg.min_buffer_ms = static_cast<uint16_t>(buffer_ms);
     if (sink_is_device) {
         pcfg.audio_formats = {
             {SendspinCodecFormat::FLAC, 2, 44100, 16},
@@ -618,9 +653,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::fprintf(stderr, "zp100-sendspin: listening port=%u name=\"%s\" sink=%s unpaired=%d pairing=%d line_source=%d\n",
+    std::fprintf(stderr, "zp100-sendspin: listening port=%u name=\"%s\" sink=%s unpaired=%d pairing=%d line_source=%d buffer_ms=%d\n",
                  port, name.c_str(), sink_path.c_str(), unpaired ? 1 : 0, pairing ? 1 : 0,
-                 source != nullptr ? 1 : 0);
+                 source != nullptr ? 1 : 0, buffer_ms);
     std::fprintf(stderr, "zp100-sendspin: client_id=%s\n", client.client_id().c_str());
     if (auto tok = client.client_pairing_token(); tok.has_value()) {
         std::fprintf(stderr, "zp100-sendspin: pairing_token=%.*s\n",
@@ -659,8 +694,10 @@ int main(int argc, char** argv) {
     };
     // Line-in plugged in or not, from the same status poll, for the server's input list.
     int line_signal = -1;
-    auto sync_speaker_level = [&player, &source, &capture, &line_signal]() {
+    auto sync_speaker_level = [&player, &source, &capture, &line_signal, &sink]() {
         const std::string st = zp100d_ctl("status");
+        sink.line_in_playing =
+            sink.device && st.find("\"input_playing\":\"linein\"") != std::string::npos;
         if (source != nullptr && st.find("\"ok\":true") != std::string::npos) {
             // Offered only while the Line In switch is on and something is plugged in.
             const bool on = st.find("\"input\":\"linein\"") != std::string::npos;

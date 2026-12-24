@@ -77,6 +77,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
     </div>
     <div class="row"><span>SendSpin: allow unpaired servers</span><label class="switch" title="Let any SendSpin server on the network play"><input id="ssUnpaired" type="checkbox"><span></span></label></div>
     <div class="row"><span>SendSpin: allow pairing</span><label class="switch" title="Let a server pair: each attempt shows a new code here"><input id="ssPairing" type="checkbox"><span></span></label></div>
+    <div class="row"><span>SendSpin: low delay</span><label class="switch" title="Play live inputs such as a TV with less delay. Weak Wi-Fi may cause dropouts"><input id="ssLowDelay" type="checkbox"><span></span></label></div>
     <div id="ssPair" style="display:none">
       <div id="ssPairMsg"></div>
       <div id="ssCode" class="paircode" style="display:none"></div>
@@ -240,7 +241,7 @@ GET/POST /cgi-bin/api/lineout    fixed|variable
 GET/POST /cgi-bin/api/linein     0|1
 GET  /cgi-bin/api/temps
 GET/POST /cgi-bin/api/sendspin
-GET/POST /cgi-bin/api/sendspin/{name,port,url,unpaired,enabled}
+GET/POST /cgi-bin/api/sendspin/{name,port,url,unpaired,lowdelay,enabled}
 GET/POST /cgi-bin/api/dsp
 GET  /cgi-bin/api/dsp/presets
 GET/POST /cgi-bin/api/dsp/preset     flat|bass|vocal|night|loudness|name
@@ -494,6 +495,7 @@ async function refreshSendspin() {
     if (document.activeElement !== $("ssEnable")) $("ssEnable").checked = !!d.enabled;
     if (document.activeElement !== $("ssUnpaired")) $("ssUnpaired").checked = !!d.unpaired;
     if (document.activeElement !== $("ssPairing")) $("ssPairing").checked = !!d.pairing;
+    if (document.activeElement !== $("ssLowDelay")) $("ssLowDelay").checked = !!d.lowdelay;
     renderPairing(d);
   } catch (e) {
     $("ssState").textContent = "SendSpin Unavailable";
@@ -1028,6 +1030,13 @@ async function setSendspinAccess(field, on, what) {
 }
 $("ssUnpaired").onchange = () => setSendspinAccess("unpaired", $("ssUnpaired").checked, "unpaired servers");
 $("ssPairing").onchange = () => setSendspinAccess("pairing", $("ssPairing").checked, "pairing");
+$("ssLowDelay").onchange = async () => {
+  const on = $("ssLowDelay").checked;
+  $("rxLog").textContent = "Turning low delay " + (on ? "on" : "off") + "... SendSpin restarts, so a playing stream stops.";
+  const r = await postForm("/cgi-bin/sendspin", {lowdelay: on ? "1" : "0"});
+  $("rxLog").textContent = r.ok ? (on ? "Low delay is on. If the sound drops out, turn it off." : "Low delay is off.") : ("Error: " + (r.error || "save_failed"));
+  refreshSendspin();
+};
 $("ssNewCode").onclick = async () => {
   $("rxLog").textContent = "Ending this pairing attempt... SendSpin restarts, so a playing stream stops.";
   const r = await postForm("/cgi-bin/sendspin", {new_code: "1"});

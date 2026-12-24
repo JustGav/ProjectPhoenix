@@ -79,15 +79,20 @@ printf '%s\n' "$out" | grep -q '"playing":false' || fail "stopped player still p
 pass "GET reports playing"
 
 # Pairing defaults off and hides the code; turning it on shows the code and restarts
-mkdir -p "$WORKDIR/state"
-printf '12345678' > "$WORKDIR/state/pairing_code"
+sleep 60 & SLEEPER=$!
+echo "$SLEEPER" > "$WORKDIR/player.pid"
+printf '%s\n' playing=0 pairing_state=off > "$WORKDIR/player.status"
+export SENDSPIN_PIDFILE="$WORKDIR/player.pid" SENDSPIN_STATUS="$WORKDIR/player.status"
 out=$(run_cgi GET)
 printf '%s\n' "$out" | grep -q '"pairing":false' || fail "GET default pairing: $out"
 printf '%s\n' "$out" | grep -q '"pairing_code":""' || fail "code shown while pairing off: $out"
 : > "$LOG"
+printf '%s\n' playing=0 pairing_state=code pairing_code=123456 > "$WORKDIR/player.status"
 out=$(run_cgi POST 'pairing=1')
+kill "$SLEEPER" 2>/dev/null || true
+unset SENDSPIN_PIDFILE SENDSPIN_STATUS
 printf '%s\n' "$out" | grep -q '"pairing":true' || fail "POST pairing on: $out"
-printf '%s\n' "$out" | grep -q '"pairing_code":"12345678"' || fail "code hidden while pairing on: $out"
+printf '%s\n' "$out" | grep -q '"pairing_code":"123456"' || fail "code hidden while pairing on: $out"
 grep -q '^pairing=1$' "$CONF" || fail "pairing not saved"
 grep -q '^unpaired=1$' "$CONF" || fail "pairing toggle changed unpaired"
 grep -q restart "$LOG" || fail "pairing toggle did not restart the player"
@@ -99,6 +104,23 @@ printf '%s\n' "$out" | grep -q 'invalid_pairing' || fail "bad pairing value acce
 run_cgi POST 'pairing=0&unpaired=1' >/dev/null
 rm -f "$CONF"
 pass "pairing and unpaired toggles"
+
+# Low delay defaults off, is saved with a restart and leaves the other settings alone
+out=$(run_cgi GET)
+printf '%s\n' "$out" | grep -q '"lowdelay":false' || fail "GET default lowdelay: $out"
+run_cgi POST 'pairing=1' >/dev/null
+: > "$LOG"
+out=$(run_cgi POST 'lowdelay=1')
+printf '%s\n' "$out" | grep -q '"lowdelay":true' || fail "POST lowdelay on: $out"
+grep -q '^lowdelay=1$' "$CONF" || fail "lowdelay not saved"
+grep -q '^pairing=1$' "$CONF" || fail "lowdelay toggle changed pairing"
+grep -q restart "$LOG" || fail "lowdelay toggle did not restart the player"
+run_cgi POST 'unpaired=0' >/dev/null
+grep -q '^lowdelay=1$' "$CONF" || fail "unpaired toggle changed lowdelay"
+out=$(run_cgi POST 'lowdelay=2')
+printf '%s\n' "$out" | grep -q 'invalid_lowdelay' || fail "bad lowdelay value accepted: $out"
+rm -f "$CONF"
+pass "low delay toggle"
 
 # POST saves config and restarts the player
 body='name=Living+Room&port=8928&url=ws%3A%2F%2F10.0.2.2%3A8927%2Fsendspin&sink=%2Ftmp%2Fplayer.pcm&unpaired=1'

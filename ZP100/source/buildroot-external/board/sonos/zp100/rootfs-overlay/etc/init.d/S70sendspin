@@ -23,6 +23,7 @@ port=8927
 url=""
 unpaired=1
 pairing=0
+lowdelay=0
 enabled=1
 
 # Server-initiated discovery: Music Assistant (or any Sendspin server) looks for
@@ -109,6 +110,7 @@ load_conf() {
 			url=*) url=${line#url=} ;;
 			unpaired=*) unpaired=${line#unpaired=} ;;
 			pairing=*) pairing=${line#pairing=} ;;
+			lowdelay=*) lowdelay=${line#lowdelay=} ;;
 			enabled=*) enabled=${line#enabled=} ;;
 		esac
 	done < "$CONF"
@@ -133,6 +135,8 @@ start() {
 	[ -n "$url" ] && set -- "$@" -u "$url"
 	[ "$unpaired" = "1" ] && set -- "$@" -a
 	[ "$pairing" = "1" ] && set -- "$@" -P
+	# Low delay: hold 150 ms of audio instead of 500, for live inputs such as a TV.
+	[ "$lowdelay" = "1" ] && set -- "$@" -L 150
 	"$DAEMON" "$@" >>"$LOG" 2>&1 &
 	echo $! > "$PIDFILE"
 	if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then

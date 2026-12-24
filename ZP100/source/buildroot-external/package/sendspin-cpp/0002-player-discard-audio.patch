@@ -1,0 +1,47 @@
+From: ZP100 build <zp100@localhost>
+Subject: [PATCH] player: let the listener discard audio while its output is in use
+
+With a local input playing, a listener that waits in on_audio_output() lets the inbound
+ring fill, and the library closes the connection. discard_audio() drops chunks undecoded.
+---
+--- a/include/sendspin/player_role.h	2026-11-19 16:08:58.000000000 +0000
++++ b/include/sendspin/player_role.h	2026-12-24 18:16:46.068281693 +0000
+@@ -141,6 +141,11 @@
+ 
+     /// @brief Called when the output delay is changed by the server
+     virtual void on_output_delay_changed(uint16_t /*delay_ms*/) {}
++
++    /// @brief True while the output is taken by something else (a local input, say): the sync task
++    /// then drops buffered chunks undecoded instead of playing them, so the buffer never fills up
++    /// and closes the connection. Called on the sync task's thread before each chunk.
++    virtual bool discard_audio() { return false; }
+ };
+ 
+ /**
+--- a/src/sync_task.cpp	2026-11-19 16:08:58.000000000 +0000
++++ b/src/sync_task.cpp	2026-12-24 18:16:46.069632015 +0000
+@@ -316,6 +316,24 @@
+ }
+ 
+ SyncTaskState SyncTask::handle_load_chunk(SyncContext& sync_context) {
++    if (this->player_impl_->listener != nullptr && this->player_impl_->listener->discard_audio()) {
++        // The output is in use elsewhere: drop audio undecoded, but still act on codec headers and
++        // clear markers. Leave the context as after a seek, so playback re-aligns when it resumes.
++        sync_context.silence_remaining = 0;
++        sync_context.release_chunk = false;
++        sync_context.hard_syncing = true;
++        sync_context.aligning = true;
++        sync_context.decode_buffer.decrease_buffer_length(sync_context.decode_buffer.available());
++        if (this->load_next_chunk(sync_context)) {
++            if (chunk_type(sync_context.encoded_item) == CHUNK_TYPE_ENCODED_AUDIO) {
++                this->inbound_.return_item(sync_context.encoded_item);
++                sync_context.encoded_item = nullptr;
++            } else if (this->decode_chunk(sync_context) == DecodeResult::ALLOCATION_FAILED) {
++                this->abandon_stream(sync_context);
++            }
++        }
++        return SyncTaskState::LOAD_CHUNK;
++    }
+     if (!this->player_impl_->client->is_time_synced()) {
+         // Wait for the time filter to receive its first measurement before processing audio chunks.
+         // Without a valid time offset, server timestamps can't be correctly converted to client
