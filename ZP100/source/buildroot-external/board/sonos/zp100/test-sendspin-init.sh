@@ -1,6 +1,7 @@
 #!/bin/sh
 # Host test for S70sendspin's mDNS advert: it waits for the port, repeats with a
-# new id while no server is connected, and stops with the player.
+# new id while no server is connected, starts again when a server goes away or the
+# address changes (DHCP hook), and stops with the player.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
@@ -24,7 +25,7 @@ printf 'name=Test\nport=8927\nenabled=1\n' > "$W/conf"
 
 export PATH="$W/bin:$PATH" SENDSPIN_BIN="$W/bin/player" SENDSPIN_CONF="$W/conf" \
 	SENDSPIN_MDNS_DIR="$W/mdns" SENDSPIN_ANNOUNCE_PID="$W/ann.pid" SENDSPIN_NET_TCP="$W/tcp" \
-	SENDSPIN_REPEATS="1 1 1" PP_SPEAKER_NAME_BIN=/bin/false
+	SENDSPIN_REPEATS="1 1" SENDSPIN_TICK=1 PP_SPEAKER_NAME_BIN=/bin/false
 trap '"$W/init" stop >/dev/null 2>&1; rm -rf "$W"' EXIT
 AD="$W/mdns/sendspin.service"
 HDR='  sl  local_address rem_address   st'
@@ -55,8 +56,26 @@ pass "repeat advert with a new id while nothing is connected"
 printf '%s\n%s\n%s\n%s\n' "$HDR" "$OTHER" "$LISTEN" "$CONN" > "$W/tcp"
 b=$(adid); sleep 1.4
 [ "$b" = "$(adid)" ] || fail "advert repeated while connected"
-kill -0 "$(cat "$W/ann.pid")" 2>/dev/null && fail "announcer still running once connected"
-pass "no repeats once a server connects"
+pass "no repeats while a server is connected"
+
+printf '%s\n%s\n%s\n' "$HDR" "$OTHER" "$LISTEN" > "$W/tcp"
+sleep 2.4
+c=$(adid); [ "$b" != "$c" ] || fail "no advert after the server went away"
+sleep 2.4
+[ "$c" != "$(adid)" ] || fail "adverts stop once the schedule runs out"
+pass "adverts resume when the server goes away, and keep going"
+
+printf '%s\n%s\n%s\n%s\n' "$HDR" "$OTHER" "$LISTEN" "$CONN" > "$W/tcp"
+sleep 1.2
+HOOK="$ROOT/rootfs-overlay/usr/share/udhcpc/default.script.d/60-pp-sendspin"
+hook() { ip=$2 SENDSPIN_INIT="$W/init" PP_LAST_IP_FILE="$W/ip" sh "$HOOK" "$1"; sleep 0.6; }
+b=$(adid); hook bound 10.0.0.1
+c=$(adid); [ "$b" != "$c" ] || fail "no advert for a new address"
+hook renew 10.0.0.1; hook deconfig 10.0.0.9
+[ "$c" = "$(adid)" ] || fail "advert repeated for the same address"
+hook bound 10.0.0.2
+[ "$c" != "$(adid)" ] || fail "no advert for a changed address"
+pass "DHCP hook advertises again only for a changed address"
 
 printf '%s\n' "$HDR" > "$W/tcp"
 p=$(cat "$W/player.pid")
@@ -67,6 +86,8 @@ n=$(cat "$W/ann.pid"); kill -0 "$n" 2>/dev/null || fail "no announcer after rest
 sleep 0.2
 kill -0 "$n" 2>/dev/null && fail "announcer survived stop"
 [ ! -f "$AD" ] || fail "advert left after stop"
+hook bound 10.0.0.3
+[ ! -f "$AD" ] || fail "hook advertised a stopped player"
 pass "stop ends the player, the announcer and the advert"
 
 echo 'url=ws://server.test/sendspin' >> "$W/conf"

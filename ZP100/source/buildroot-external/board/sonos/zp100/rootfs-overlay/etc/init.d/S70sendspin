@@ -13,8 +13,10 @@ MDNS_DIR="${SENDSPIN_MDNS_DIR:-/run/mdns.d}"
 MDNS="$MDNS_DIR/sendspin.service"
 ANNOUNCE_PID="${SENDSPIN_ANNOUNCE_PID:-/var/run/zp100-sendspin-announce.pid}"
 NET_TCP="${SENDSPIN_NET_TCP:-/proc/net/tcp}"
-# Seconds between the repeat adverts sent while no server is connected.
-REPEATS="${SENDSPIN_REPEATS-20 40 90 150 300}"
+# Seconds between the repeat adverts sent while no server is connected (the last
+# one keeps repeating), and how often to look at the connection.
+REPEATS="${SENDSPIN_REPEATS:-20 40 100 160 300}"
+TICK="${SENDSPIN_TICK:-20}"
 
 name="Sonos ZP100"
 port=8927
@@ -57,7 +59,8 @@ tcp_state() {
 		'substr($2, length($2) - 4) == p && $4 == st { f = 1 } END { exit !f }' "$NET_TCP" 2>/dev/null
 }
 
-# Runs in the background, from start until a server connects or REPEATS runs out.
+# Runs in the background for as long as the player does: advertises it, and again
+# whenever it has no server, including one that was connected and went away.
 announce() {
 	n=0
 	until tcp_state 0A; do
@@ -67,12 +70,27 @@ announce() {
 		sleep 0.5
 	done
 	mdns_publish
-	for wait in $REPEATS; do
-		sleep "$wait"
+	left=$REPEATS t=0
+	while sleep "$TICK"; do
 		kill -0 "$1" 2>/dev/null || return 0
-		tcp_state 01 && return 0
+		if tcp_state 01; then
+			left=$REPEATS t=0
+			continue
+		fi
+		t=$((t + TICK))
+		[ "$t" -ge "${left%% *}" ] || continue
+		t=0
+		case "$left" in *" "*) left=${left#* } ;; esac
 		mdns_publish
 	done
+}
+
+announce_start() {
+	announce_stop
+	# exec, not redirections on the call: the shell would keep a copy of the
+	# old stdout, and a CGI that restarts us would wait for the announcer.
+	( exec </dev/null >/dev/null 2>&1; announce "$(cat "$PIDFILE")" ) &
+	echo $! > "$ANNOUNCE_PID"
 }
 
 announce_stop() {
@@ -118,13 +136,10 @@ start() {
 	"$DAEMON" "$@" >>"$LOG" 2>&1 &
 	echo $! > "$PIDFILE"
 	if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-		announce_stop
 		if [ -z "$url" ]; then
-			# exec, not redirections on the call: the shell would keep a copy of the
-			# old stdout, and a CGI that restarts us would wait for the announcer.
-			( exec </dev/null >/dev/null 2>&1; announce "$(cat "$PIDFILE")" ) &
-			echo $! > "$ANNOUNCE_PID"
+			announce_start
 		else
+			announce_stop
 			mdns_withdraw
 		fi
 		echo "OK"
@@ -150,9 +165,19 @@ stop() {
 	echo "OK"
 }
 
+# Advertise a running player again, now. The DHCP hook calls this when the
+# speaker's address changes: a server holding the old one does not follow.
+reannounce() {
+	kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || return 0
+	load_conf
+	shared=$("${PP_SPEAKER_NAME_BIN:-/usr/sbin/pp-speaker-name}" 2>/dev/null) && [ -n "$shared" ] && name=$shared
+	[ -n "$url" ] || announce_start
+}
+
 case "$1" in
 	start) start ;;
+	announce) reannounce ;;
 	stop) stop ;;
 	restart|reload) stop; start ;;
-	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+	*) echo "Usage: $0 {start|stop|restart|announce}"; exit 1 ;;
 esac

@@ -4,6 +4,14 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.24-1534
+
+**Music Assistant follows a speaker that changes address.** Update from the dashboard's **Firmware** card. Only the startup scripts changed; the apps are the same as 1436.
+
+- **Address changes.** When a speaker moved from Ethernet to Wi-Fi, for example during set-up, Music Assistant kept looking for it at the old address until the speaker was rebooted. The speaker now announces its SendSpin player again as soon as it gets a different address.
+- **Lost connections.** The speaker checks its connection every 20 seconds. While no server is connected it keeps announcing itself, at least every 5 minutes. In 1436 it stopped after the first connection.
+- Tested on one speaker, once each and with nothing playing: Music Assistant reconnected about 40 seconds after a move between Ethernet and Wi-Fi in either direction, within 10 seconds of a 45-second outage ending, and after a reboot.
+
 ## 2026.12.24-1436
 
 **Audio Processor and Destination in the DSP card, and a fix for SendSpin after a reboot.** Update from the dashboard's **Firmware** card. The DSP driver, the dashboard and the startup scripts changed as well as `zp100d`, so updating `zp100d` alone from the **Apps** card is not enough.

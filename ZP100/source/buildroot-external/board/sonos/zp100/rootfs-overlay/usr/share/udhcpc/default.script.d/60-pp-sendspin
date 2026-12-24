@@ -1,0 +1,14 @@
+#!/bin/sh
+# udhcpc hook (after 50-pp-wifi-first): when the speaker's address changes, advertise
+# the SendSpin player again, or Music Assistant keeps looking for it at the old one.
+# $1 is the udhcpc action; $ip is the leased address.
+case "${1:-}" in
+	bound|renew) ;;
+	*) exit 0 ;;
+esac
+[ -n "${ip:-}" ] || exit 0
+LAST="${PP_LAST_IP_FILE:-/var/run/pp-sendspin.ip}"
+[ "$(cat "$LAST" 2>/dev/null)" = "$ip" ] && exit 0
+echo "$ip" > "$LAST"
+"${SENDSPIN_INIT:-/etc/init.d/S70sendspin}" announce
+exit 0
