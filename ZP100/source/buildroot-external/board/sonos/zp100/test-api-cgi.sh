@@ -214,6 +214,12 @@ out=$(run_api POST /dsp/bass ui-key-456 'value=99')
 printf '%s\n' "$out" | grep -q 'invalid_bass' || fail "bad dsp bass accepted: $out"
 pass "reject invalid dsp bass"
 
+out=$(run_api POST /dsp/peq2 ui-key-456 'value=2000:2.5:1.4')
+printf '%s\n' "$out" | grep -q '"peq2":"2000:2.5:1.40"' || fail "POST dsp peq2: $out"
+out=$(run_api GET /dsp/peq2 ui-key-456)
+printf '%s\n' "$out" | grep -q '"peq2":"2000:2.5:1.40"' || fail "GET dsp peq2: $out"
+pass "dsp parametric filter"
+
 out=$(run_api POST /dsp/save_as ui-key-456 'value=Living+Room')
 printf '%s\n' "$out" | grep -q 'Living Room' || fail "POST dsp save_as: $out"
 out=$(run_api GET /dsp/presets ui-key-456)

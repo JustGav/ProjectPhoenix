@@ -46,9 +46,9 @@ pre{background:var(--pre);padding:8px;border-radius:6px;overflow:auto;font-size:
 .modal.open{display:flex}
 .modal .panel{width:min(560px,100%);max-height:min(80vh,640px);overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px}
 .modal h2{margin-bottom:8px}
-.eqgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:8px 0}
-.eqgrid label{margin:0;text-align:center}
-.eqgrid input[type=range]{writing-mode:vertical-lr;direction:rtl;width:18px;height:90px;margin:4px auto;display:block}
+.peq{display:grid;grid-template-columns:14px 74px 1fr 44px 58px;gap:6px 8px;align-items:center;margin:8px 0}
+.peq input{margin:0;min-width:0;width:100%}.peq input[type=number]{padding:4px 6px}.peq b{text-align:right}.peq .h{color:var(--muted);font-size:12px}
+#peqPlot{width:100%;height:auto;display:block;background:var(--pre);border-radius:6px;margin:8px 0}
 textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-sizing:border-box}
 </style>
 </head>
@@ -122,13 +122,9 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
     <label for="dspTreble">Treble <b id="dspTrebleVal">0</b></label>
     <input id="dspTreble" type="range" min="-10" max="10" value="0">
     <div class="row"><span>Loudness</span><input id="dspLoudness" type="checkbox"></div>
-    <div class="eqgrid">
-      <div><label for="dspEq60">60</label><input id="dspEq60" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq60Val">0</b></div></div>
-      <div><label for="dspEq250">250</label><input id="dspEq250" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq250Val">0</b></div></div>
-      <div><label for="dspEq1k">1k</label><input id="dspEq1k" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq1kVal">0</b></div></div>
-      <div><label for="dspEq4k">4k</label><input id="dspEq4k" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq4kVal">0</b></div></div>
-      <div><label for="dspEq12k">12k</label><input id="dspEq12k" type="range" min="-10" max="10" value="0"><div class="row" style="justify-content:center"><b id="dspEq12kVal">0</b></div></div>
-    </div>
+    <label>Parametric EQ</label>
+    <svg id="peqPlot" viewBox="0 0 320 130" role="img" aria-label="Combined EQ response"></svg>
+    <div class="peq" id="peqRows"><span></span><span class="h">Hz</span><span class="h">Gain</span><span></span><span class="h">Q</span></div>
     <label for="dspShaper">Shaper <b id="dspShaperVal">0</b></label>
     <input id="dspShaper" type="range" min="0" max="100" value="0">
     <label for="dspName">Custom profile name</label>
@@ -137,7 +133,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <button id="dspSaveAsBtn" class="sec" type="button">Save As</button>
       <button id="dspDeleteBtn" class="sec" type="button">Delete</button>
     </div>
-    <pre id="dspLog">Bass, treble, loudness and the band EQ apply as you set them. Boosts are limited near full volume. The shaper is saved only.</pre>
+    <pre id="dspLog">Bass, treble, loudness and the EQ apply as you set them. Bass and treble boosts are limited near full volume; EQ boosts are not. A higher Q is a narrower filter. The shaper is saved only.</pre>
   </section>
 
 
@@ -242,15 +238,15 @@ GET/POST /cgi-bin/api/sendspin
 GET/POST /cgi-bin/api/sendspin/{name,port,url,unpaired,enabled}
 GET/POST /cgi-bin/api/dsp
 GET  /cgi-bin/api/dsp/presets
-GET/POST /cgi-bin/api/dsp/preset     flat|bass|vocal|night|loudness|name
+GET/POST /cgi-bin/api/dsp/preset     flat|bass|vocal|night|loudness|bw683s2|bronze50|radius90hd|name
 GET/POST /cgi-bin/api/dsp/bass       -10..10
 GET/POST /cgi-bin/api/dsp/treble     -10..10
 GET/POST /cgi-bin/api/dsp/loudness   0|1
-GET/POST /cgi-bin/api/dsp/eq60       -10..10
-GET/POST /cgi-bin/api/dsp/eq250      -10..10
-GET/POST /cgi-bin/api/dsp/eq1k       -10..10
-GET/POST /cgi-bin/api/dsp/eq4k       -10..10
-GET/POST /cgi-bin/api/dsp/eq12k      -10..10
+GET/POST /cgi-bin/api/dsp/peq1       freq:gain:q (50..16000 Hz : -15..15 dB : 0.3..10)
+GET/POST /cgi-bin/api/dsp/peq2       freq:gain:q
+GET/POST /cgi-bin/api/dsp/peq3       freq:gain:q
+GET/POST /cgi-bin/api/dsp/peq4       freq:gain:q
+GET/POST /cgi-bin/api/dsp/peq5       freq:gain:q
 GET/POST /cgi-bin/api/dsp/shaper     0..100
 POST /cgi-bin/api/dsp/save_as    value=name
 POST /cgi-bin/api/dsp/delete     value=name
@@ -568,7 +564,47 @@ async function refreshWifi() {
     }
   } catch (e) {}
 }
-const dspBuiltins = {flat:"Flat", bass:"Bass Boost", vocal:"Vocal", night:"Night", loudness:"Loudness"};
+const dspBuiltins = {flat:"Flat", bass:"Bass Boost", vocal:"Vocal", night:"Night", loudness:"Loudness", bw683s2:"B&W 683 S2",
+  bronze50:"Monitor Audio Bronze 50 6G", radius90hd:"Monitor Audio Radius 90HD"};
+/* ---- Parametric EQ: five filters, "freq:gain:q" ---- */
+const PEQ = [1, 2, 3, 4, 5];
+PEQ.forEach(i => $("peqRows").insertAdjacentHTML("beforeend",
+  `<span class="h">${i}</span><input id="peqF${i}" type="number" min="50" max="16000" step="1" aria-label="Filter ${i} frequency in Hz">` +
+  `<input id="peqG${i}" type="range" min="-15" max="15" step="0.5" aria-label="Filter ${i} gain in dB"><b id="peqGv${i}"></b>` +
+  `<input id="peqQ${i}" type="number" min="0.3" max="10" step="0.1" aria-label="Filter ${i} Q">`));
+function setPeq(i, v) {
+  const [f, g, q] = String(v || "1000:0:1").split(":").map(Number);
+  $("peqF" + i).value = f; $("peqG" + i).value = g; $("peqQ" + i).value = q;
+}
+function peqVal(i) { return [$("peqF" + i).value, $("peqG" + i).value, $("peqQ" + i).value].join(":"); }
+/* The DSP's 16-bit coefficients put low filters only near 54.8 * sqrt(n) Hz. */
+function peqSnap(f) {
+  f = Math.min(16000, Math.max(50, Math.round(f) || 1000));
+  return f < 400 ? Math.round(54.83 * Math.sqrt(Math.max(1, Math.round((f / 54.83) ** 2)))) : f;
+}
+function peqDb(f, f0, g, q) {
+  const A = 10 ** (g / 40), w0 = 2 * Math.PI * f0 / 44100, al = Math.sin(w0) / (2 * q), c0 = -2 * Math.cos(w0);
+  const w = 2 * Math.PI * f / 44100;
+  const mag = (x, y, z) => (x + y * Math.cos(w) + z * Math.cos(2 * w)) ** 2 + (y * Math.sin(w) + z * Math.sin(2 * w)) ** 2;
+  return 10 * Math.log10(mag(1 + al * A, c0, 1 - al * A) / mag(1 + al / A, c0, 1 - al / A));
+}
+function drawPeq() {
+  const x = f => 320 * Math.log10(f / 20) / 3, on = [];
+  for (const i of PEQ) {
+    const [f, g, q] = peqVal(i).split(":").map(Number);
+    $("peqGv" + i).textContent = g ? (g > 0 ? "+" : "") + g : "off";
+    if (g && f >= 50 && f <= 16000 && q >= 0.3 && q <= 10) on.push([f, g, q]);
+  }
+  const db = [];
+  for (let k = 0; k <= 160; k++) db.push(on.reduce((s, p) => s + peqDb(20 * 10 ** (k * 3 / 160), ...p), 0));
+  const top = Math.max(6, ...db.map(v => Math.ceil(Math.abs(v) / 6) * 6)), y = v => 60 - v / top * 52;
+  let h = "";
+  for (const v of [top, 0, -top])
+    h += `<line x1="0" x2="320" y1="${y(v)}" y2="${y(v)}" stroke="var(--border)"/><text x="3" y="${y(v) - 2}" font-size="8" fill="var(--muted)">${v > 0 ? "+" : ""}${v} dB</text>`;
+  for (const [f, t] of [[100, "100"], [1000, "1k"], [10000, "10k"]])
+    h += `<line x1="${x(f)}" x2="${x(f)}" y1="0" y2="118" stroke="var(--border)"/><text x="${x(f)}" y="127" font-size="8" text-anchor="middle" fill="var(--muted)">${t}</text>`;
+  $("peqPlot").innerHTML = h + `<polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${db.map((v, k) => k * 2 + "," + y(v).toFixed(1)).join(" ")}"/>`;
+}
 function dspVal(id) { return $(id).value; }
 function setDspLabel(id, valId) { $(valId).textContent = $(id).value; }
 function fillDsp(d) {
@@ -597,19 +633,11 @@ function fillDsp(d) {
   $("dspBass").value = d.bass;
   $("dspTreble").value = d.treble;
   $("dspLoudness").checked = !!d.loudness;
-  $("dspEq60").value = d.eq60;
-  $("dspEq250").value = d.eq250;
-  $("dspEq1k").value = d.eq1k;
-  $("dspEq4k").value = d.eq4k;
-  $("dspEq12k").value = d.eq12k;
+  for (const i of PEQ) setPeq(i, d["peq" + i]);
+  drawPeq();
   $("dspShaper").value = d.shaper;
   setDspLabel("dspBass", "dspBassVal");
   setDspLabel("dspTreble", "dspTrebleVal");
-  setDspLabel("dspEq60", "dspEq60Val");
-  setDspLabel("dspEq250", "dspEq250Val");
-  setDspLabel("dspEq1k", "dspEq1kVal");
-  setDspLabel("dspEq4k", "dspEq4kVal");
-  setDspLabel("dspEq12k", "dspEq12kVal");
   setDspLabel("dspShaper", "dspShaperVal");
 }
 function dspForm() {
@@ -619,11 +647,7 @@ function dspForm() {
     bass: dspVal("dspBass"),
     treble: dspVal("dspTreble"),
     loudness: $("dspLoudness").checked ? "1" : "0",
-    eq60: dspVal("dspEq60"),
-    eq250: dspVal("dspEq250"),
-    eq1k: dspVal("dspEq1k"),
-    eq4k: dspVal("dspEq4k"),
-    eq12k: dspVal("dspEq12k"),
+    ...Object.fromEntries(PEQ.map(i => ["peq" + i, peqVal(i)])),
     shaper: dspVal("dspShaper")
   };
 }
@@ -996,7 +1020,7 @@ $("ssEnable").onchange = async () => {
   $("rxLog").textContent = r.ok ? (r.enabled ? "SendSpin enabled." : "SendSpin disabled.") : ("Error: " + (r.error || "toggle_failed"));
   refreshSendspin();
 };
-["dspBass","dspTreble","dspEq60","dspEq250","dspEq1k","dspEq4k","dspEq12k","dspShaper"].forEach(id => {
+["dspBass","dspTreble","dspShaper"].forEach(id => {
   $(id).oninput = () => {
     setDspLabel(id, id + "Val");
     $("dspPreset").value = "custom";
@@ -1010,12 +1034,25 @@ $("dspLoudness").onchange = async () => {
 };
 // "Saved" alone means the DSP was not reachable (driver not loaded, or zp100d down).
 function dspDone(r, what) {
+  const left = PEQ.filter(i => r.eq_skipped >> (i - 1) & 1).join(", ");
+  if (r.ok && left) return what + ". Filter " + left + " is too strong for the DSP and was left out: lower its gain or raise its Q.";
   return r.ok ? (what + (r.applied ? ", applied to the DSP." : ", saved only: the DSP did not answer."))
               : ("Error: " + (r.error || "save_failed"));
 }
-// Bass, treble and the EQ bands go to the DSP as soon as the slider is released (loudness on toggle, above).
-const DSP_SLIDER_NAMES = {dspBass:"Bass", dspTreble:"Treble", dspEq60:"60 Hz", dspEq250:"250 Hz",
-  dspEq1k:"1 kHz", dspEq4k:"4 kHz", dspEq12k:"12 kHz"};
+// Bass, treble and the EQ go to the DSP as soon as the slider is released (loudness on toggle, above).
+const DSP_SLIDER_NAMES = {dspBass:"Bass", dspTreble:"Treble"};
+PEQ.forEach(i => ["F", "G", "Q"].forEach(k => {
+  $("peq" + k + i).oninput = () => { $("dspPreset").value = "custom"; drawPeq(); };
+  $("peq" + k + i).onchange = async () => {
+    const f = $("peqF" + i), q = $("peqQ" + i);
+    if (k === "F") f.value = peqSnap(+f.value);
+    q.value = Math.min(10, Math.max(0.3, +q.value || 1));
+    drawPeq();
+    const r = await postForm("/cgi-bin/dsp", dspForm());
+    $("dspLog").textContent = dspDone(r, "Filter " + i + ": " + f.value + " Hz, " + $("peqG" + i).value + " dB, Q " + q.value);
+    if (r.ok) fillDsp(r);
+  };
+}));
 Object.keys(DSP_SLIDER_NAMES).forEach(id => {
   $(id).onchange = async () => {
     const r = await postForm("/cgi-bin/dsp", dspForm());

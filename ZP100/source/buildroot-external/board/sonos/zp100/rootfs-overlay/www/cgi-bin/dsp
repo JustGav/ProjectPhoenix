@@ -1,17 +1,21 @@
 #!/bin/sh
 # /www/cgi-bin/dsp - Project Phoenix DSP profiles. Saves them, then has zp100d send bass, treble
-# and loudness to the DSP ("dsp_sync"), and the band EQ (zp100_dsp EQ patch). The shaper is only stored.
+# and loudness to the DSP ("dsp_sync"), and the parametric EQ (zp100_dsp EQ patch). The shaper is only stored.
+# peq1..peq5 are "freq:gain:q": 50-16000 Hz, -15 to 15 dB, Q 0.3-10; gain 0 = off.
 CONF="${DSP_CONF:-/jffs/pp-settings/dsp.conf}"
 PRESETDIR="${DSP_PRESET_DIR:-/jffs/pp-settings/dsp-presets}"
 ZP100D="${ZP100D_BIN:-/usr/sbin/zp100d}"
 [ -z "${ZP100D_BIN:-}" ] && [ -x "${PP_APPS_DIR:-/apps}/bin/zp100d" ] && ZP100D="${PP_APPS_DIR:-/apps}/bin/zp100d"
 ZP_SOCK="${ZP100D_SOCK:-/var/run/zp100d.sock}"
 applied=false
+eq_skipped=0	# bit n: filter n+1 is too strong for the DSP and was left out
 
 # Send the saved bass/treble/loudness to the DSP through zp100d. applied=true only if it reached the DSP.
 apply_dsp() {
 	r=$("$ZP100D" --sock "$ZP_SOCK" --ctl dsp_sync 2>/dev/null)
 	case "$r" in *'"ok":true'*) applied=true ;; *) applied=false ;; esac
+	eq_skipped=$(printf '%s' "$r" | sed -n 's/.*"eq_skipped":\([0-9]*\).*/\1/p')
+	[ -n "$eq_skipped" ] || eq_skipped=0
 }
 
 hdr() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"; }
@@ -54,29 +58,34 @@ form_val() {
 
 json_esc() { printf '%s' "$1" | tr -d '\r\n"\\'; }
 
-preset=flat
-bass=0
-treble=0
-loudness=0
-eq60=0
-eq250=0
-eq1k=0
-eq4k=0
-eq12k=0
-shaper=0
+# One of the older fixed bands (steps of 1.5 dB) as a filter: freq q steps.
+old_band() {
+	case "$3" in ''|-|*[!0-9-]*|?*-*) set -- "$1" "$2" 0 ;; esac
+	t=$(($3 * 15)); sign=
+	[ "$t" -lt 0 ] && { sign=-; t=$((-t)); }
+	echo "$1:$sign$((t / 10)).$((t % 10)):$2"
+}
+fixed_eq() {
+	peq1=$(old_band 60 0.70 "$1")
+	peq2=$(old_band 250 0.70 "$2")
+	peq3=$(old_band 1000 0.70 "$3")
+	peq4=$(old_band 4000 0.70 "$4")
+	peq5=$(old_band 12000 1.00 "$5")
+}
 
 set_defaults() {
 	preset=flat
 	bass=0
 	treble=0
 	loudness=0
-	eq60=0
-	eq250=0
-	eq1k=0
-	eq4k=0
-	eq12k=0
+	peq1=60:0.0:0.70
+	peq2=250:0.0:0.70
+	peq3=1000:0.0:0.70
+	peq4=4000:0.0:0.70
+	peq5=12000:0.0:1.00
 	shaper=0
 }
+set_defaults
 
 load_file() {
 	file="$1"
@@ -89,11 +98,17 @@ load_file() {
 			bass=*) bass=${line#bass=} ;;
 			treble=*) treble=${line#treble=} ;;
 			loudness=*) loudness=${line#loudness=} ;;
-			eq60=*) eq60=${line#eq60=} ;;
-			eq250=*) eq250=${line#eq250=} ;;
-			eq1k=*) eq1k=${line#eq1k=} ;;
-			eq4k=*) eq4k=${line#eq4k=} ;;
-			eq12k=*) eq12k=${line#eq12k=} ;;
+			peq1=*) peq1=${line#peq1=} ;;
+			peq2=*) peq2=${line#peq2=} ;;
+			peq3=*) peq3=${line#peq3=} ;;
+			peq4=*) peq4=${line#peq4=} ;;
+			peq5=*) peq5=${line#peq5=} ;;
+			# Profiles saved before the EQ was parametric.
+			eq60=*) peq1=$(old_band 60 0.70 "${line#eq60=}") ;;
+			eq250=*) peq2=$(old_band 250 0.70 "${line#eq250=}") ;;
+			eq1k=*) peq3=$(old_band 1000 0.70 "${line#eq1k=}") ;;
+			eq4k=*) peq4=$(old_band 4000 0.70 "${line#eq4k=}") ;;
+			eq12k=*) peq5=$(old_band 12000 1.00 "${line#eq12k=}") ;;
 			shaper=*) shaper=${line#shaper=} ;;
 		esac
 	done < "$file"
@@ -112,26 +127,62 @@ apply_builtin() {
 		bass)
 			preset=bass
 			bass=6; treble=0; loudness=0
-			eq60=5; eq250=3; eq1k=0; eq4k=0; eq12k=0
+			fixed_eq 5 3 0 0 0
 			shaper=20
 			;;
 		vocal)
 			preset=vocal
 			bass=-2; treble=2; loudness=0
-			eq60=-2; eq250=1; eq1k=4; eq4k=3; eq12k=1
+			fixed_eq -2 1 4 3 1
 			shaper=15
 			;;
 		night)
 			preset=night
 			bass=-3; treble=-2; loudness=1
-			eq60=-4; eq250=-1; eq1k=0; eq4k=-1; eq12k=-3
+			fixed_eq -4 -1 0 -1 -3
 			shaper=40
 			;;
 		loudness)
 			preset=loudness
 			bass=3; treble=2; loudness=1
-			eq60=2; eq250=1; eq1k=0; eq4k=1; eq12k=2
+			fixed_eq 2 1 0 1 2
 			shaper=25
+			;;
+		bw683s2)
+			# For Bowers & Wilkins 683 S2 speakers: partly fills their dips at about 2 and
+			# 6 kHz and trims the peaks at about 3.7 and 10 kHz. Based on reviews and owner
+			# reports, not our own measurement, so the gains are deliberately small.
+			# Filter 1 is left off for a room bass peak.
+			preset=bw683s2
+			bass=0; treble=0; loudness=0
+			peq1=60:0.0:0.70
+			peq2=2000:2.5:1.40
+			peq3=3700:-1.5:2.50
+			peq4=6000:1.5:2.50
+			peq5=10000:-2.0:2.00
+			shaper=0
+			;;
+		bronze50)
+			# For Monitor Audio Bronze 50 (6G) speakers: a small lift where their bass rolls off
+			# (-6 dB at 62 Hz, maker's free-field figure). No measured curve was found, so the
+			# rest stays flat. Kept small: a 5.5-inch driver has little excursion to spare.
+			preset=bronze50
+			bass=0; treble=0; loudness=0
+			fixed_eq 0 0 0 0 0
+			peq1=78:2.5:1.00
+			shaper=0
+			;;
+		radius90hd)
+			# For Monitor Audio Radius 90HD speakers: a small lift where their bass fades (specs
+			# say 80-85 Hz, reviewers hear little below 120 Hz) and a cut below that, which a
+			# 4-inch ported driver cannot play and only spends excursion on. No measured curve
+			# was found, so the rest stays flat.
+			preset=radius90hd
+			bass=0; treble=0; loudness=0
+			fixed_eq 0 0 0 0 0
+			peq1=55:-4.0:1.00
+			peq2=110:2.5:1.00
+			shaper=0
 			;;
 		*)
 			return 1
@@ -142,7 +193,7 @@ apply_builtin() {
 
 is_builtin() {
 	case "$1" in
-		flat|bass|vocal|night|loudness) return 0 ;;
+		flat|bass|vocal|night|loudness|bw683s2|bronze50|radius90hd) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -152,6 +203,21 @@ valid_tone() {
 		''|*[!0-9-]*) return 1 ;;
 	esac
 	[ "$1" -ge -10 ] && [ "$1" -le 10 ]
+}
+
+# Checks the five filters and rewrites them in one form; prints the bad one's number on error.
+norm_peq() {
+	awk -v s="$peq1 $peq2 $peq3 $peq4 $peq5" 'BEGIN {
+		n = split(s, p, " ")
+		for (i = 1; i <= 5; i++) {
+			if (i > n || p[i] !~ /^[0-9]+(\.[0-9]+)?:[-+]?[0-9]+(\.[0-9]+)?:[0-9]+(\.[0-9]+)?$/) { print "bad " i; exit }
+			split(p[i], v, ":")
+			if (v[1] < 50 || v[1] > 16000 || v[2] < -15 || v[2] > 15 || v[3] < 0.3 || v[3] > 10) { print "bad " i; exit }
+			g = sprintf("%.1f", v[2]); if (g == "-0.0") g = "0.0"
+			out = out sprintf("%s%.0f:%s:%.2f", i > 1 ? " " : "", v[1], g, v[3])
+		}
+		print out
+	}'
 }
 
 valid_shaper() {
@@ -177,11 +243,11 @@ write_profile() {
 		echo "bass=$bass"
 		echo "treble=$treble"
 		echo "loudness=$loudness"
-		echo "eq60=$eq60"
-		echo "eq250=$eq250"
-		echo "eq1k=$eq1k"
-		echo "eq4k=$eq4k"
-		echo "eq12k=$eq12k"
+		echo "peq1=$peq1"
+		echo "peq2=$peq2"
+		echo "peq3=$peq3"
+		echo "peq4=$peq4"
+		echo "peq5=$peq5"
 		echo "shaper=$shaper"
 	} > "$tmp" || return 1
 	mv "$tmp" "$file"
@@ -207,9 +273,10 @@ emit_status() {
 	loud_json=false
 	[ "$loudness" = "1" ] && loud_json=true
 	hdr "200 OK"
-	printf '{"ok":true,"applied":%s,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"eq60":%s,"eq250":%s,"eq1k":%s,"eq4k":%s,"eq12k":%s,"shaper":%s,"presets":["flat","bass","vocal","night","loudness"],"custom":' \
+	printf '{"ok":true,"applied":%s,"preset":"%s","bass":%s,"treble":%s,"loudness":%s,"peq1":"%s","peq2":"%s","peq3":"%s","peq4":"%s","peq5":"%s","eq_skipped":%s,"shaper":%s,"presets":["flat","bass","vocal","night","loudness","bw683s2","bronze50","radius90hd"],"custom":' \
 		"$applied" "$(json_esc "$preset")" "$bass" "$treble" "$loud_json" \
-		"$eq60" "$eq250" "$eq1k" "$eq4k" "$eq12k" "$shaper"
+		"$(json_esc "$peq1")" "$(json_esc "$peq2")" "$(json_esc "$peq3")" "$(json_esc "$peq4")" "$(json_esc "$peq5")" \
+		"$eq_skipped" "$shaper"
 	custom_json
 	printf '}\n'
 }
@@ -218,22 +285,25 @@ read_profile_form() {
 	bass=$(form_val bass)
 	treble=$(form_val treble)
 	loudness=$(form_val loudness)
-	eq60=$(form_val eq60)
-	eq250=$(form_val eq250)
-	eq1k=$(form_val eq1k)
-	eq4k=$(form_val eq4k)
-	eq12k=$(form_val eq12k)
+	peq1=$(form_val peq1)
+	peq2=$(form_val peq2)
+	peq3=$(form_val peq3)
+	peq4=$(form_val peq4)
+	peq5=$(form_val peq5)
 	shaper=$(form_val shaper)
 	preset=$(form_val preset)
 	[ -n "$preset" ] || preset=custom
 	valid_tone "$bass" || fail "400 Bad Request" "invalid_bass"
 	valid_tone "$treble" || fail "400 Bad Request" "invalid_treble"
 	case "$loudness" in 0|1) ;; *) fail "400 Bad Request" "invalid_loudness" ;; esac
-	valid_tone "$eq60" || fail "400 Bad Request" "invalid_eq60"
-	valid_tone "$eq250" || fail "400 Bad Request" "invalid_eq250"
-	valid_tone "$eq1k" || fail "400 Bad Request" "invalid_eq1k"
-	valid_tone "$eq4k" || fail "400 Bad Request" "invalid_eq4k"
-	valid_tone "$eq12k" || fail "400 Bad Request" "invalid_eq12k"
+	# A missing or spaced value must not shift the others.
+	for v in "$peq1" "$peq2" "$peq3" "$peq4" "$peq5"; do
+		case "$v" in ''|*[!0-9.:+-]*) fail "400 Bad Request" "invalid_peq" ;; esac
+	done
+	v=$(norm_peq)
+	case "$v" in ''|bad*) fail "400 Bad Request" "invalid_peq${v#bad }" ;; esac
+	set -- $v
+	peq1=$1; peq2=$2; peq3=$3; peq4=$4; peq5=$5
 	valid_shaper "$shaper" || fail "400 Bad Request" "invalid_shaper"
 	if ! is_builtin "$preset" && [ "$preset" != "custom" ]; then
 		valid_name "$preset" || fail "400 Bad Request" "invalid_preset"

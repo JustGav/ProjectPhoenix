@@ -4,6 +4,16 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.24-1348
+
+**Parametric EQ and three speaker presets.** Update from the dashboard's **Firmware** card. The dashboard and the DSP settings page changed as well as `zp100d`, so updating `zp100d` alone from the **Apps** card is not enough. Includes the 1330 updater fix.
+
+- **Five parametric filters** replace the five fixed EQ bands. Each has a frequency (50–16000 Hz), a gain (±15 dB) and a Q (0.3–10), and the DSP card draws the combined response. Very low frequencies snap to the nearest centre the DSP can produce exactly.
+- **Speaker presets** for the B&W 683 S2, Monitor Audio Bronze 50 6G and Monitor Audio Radius 90HD, next to Flat, Bass Boost, Vocal, Night and Loudness. They are based on published specifications, reviews and owner reports, not on our own measurements, so treat them as a starting point.
+- **Older profiles keep working.** Saved settings from the five-band EQ are converted on load and sound the same.
+- **API:** `/cgi-bin/api/dsp/peq1` … `peq5` (`freq:gain:q`) replace `eq60` … `eq12k`.
+- Tested on a speaker: the update installed into the second copy and was kept, and each preset loads with all its filters running in the DSP.
+
 ## 2026.12.24-1330
 
 **Firmware updates on speakers with a bad NAND block.** Update from the dashboard's **Firmware** card. Only the firmware updater (`zp100-ota`) changed; the apps are the same as 1023.

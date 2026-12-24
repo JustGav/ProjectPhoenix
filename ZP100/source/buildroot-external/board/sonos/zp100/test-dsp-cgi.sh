@@ -54,18 +54,19 @@ printf '%s\n' "$out" | grep -q '"ok":true' || fail "GET not ok: $out"
 printf '%s\n' "$out" | grep -q '"applied":false' || fail "GET should report applied false: $out"
 printf '%s\n' "$out" | grep -q '"preset":"flat"' || fail "GET default preset: $out"
 printf '%s\n' "$out" | grep -q '"bass":0' || fail "GET default bass: $out"
-printf '%s\n' "$out" | grep -q '"eq1k":0' || fail "GET default eq1k: $out"
+printf '%s\n' "$out" | grep -q '"peq3":"1000:0.0:0.70"' || fail "GET default peq3: $out"
 printf '%s\n' "$out" | grep -q '"shaper":0' || fail "GET default shaper: $out"
 printf '%s\n' "$out" | grep -q '"loudness":false' || fail "GET default loudness: $out"
 pass "GET defaults"
 
-body='action=save&preset=custom&bass=3&treble=-2&loudness=1&eq60=4&eq250=1&eq1k=0&eq4k=-1&eq12k=2&shaper=25'
+body='action=save&preset=custom&bass=3&treble=-2&loudness=1&peq1=60:6:0.7&peq2=250:1.5:0.7&peq3=2000:-2.5:1.4&peq4=4000:0:0.7&peq5=12000:3:1&shaper=25'
 out=$(run_cgi POST "$body")
 printf '%s\n' "$out" | grep -q '"ok":true' || fail "POST save not ok: $out"
 grep -q '^bass=3$' "$CONF" || fail "saved bass: $(cat "$CONF")"
 grep -q '^treble=-2$' "$CONF" || fail "saved treble"
 grep -q '^loudness=1$' "$CONF" || fail "saved loudness"
-grep -q '^eq60=4$' "$CONF" || fail "saved eq60"
+grep -q '^peq1=60:6.0:0.70$' "$CONF" || fail "saved peq1"
+grep -q '^peq3=2000:-2.5:1.40$' "$CONF" || fail "saved peq3"
 grep -q '^shaper=25$' "$CONF" || fail "saved shaper"
 printf '%s\n' "$out" | grep -q '"applied":true' || fail "save should report applied: $out"
 grep -qx -- "--sock $WORKDIR/zp.sock --ctl dsp_sync" "$WORKDIR/zp100d.args" || fail "zp100d dsp_sync not run: $(cat "$WORKDIR/zp100d.args")"
@@ -92,6 +93,33 @@ printf '%s\n' "$out" | grep -q '"applied":true' || fail "load should apply: $out
 grep -q '^preset=bass$' "$CONF" || fail "bass preset not written"
 pass "load built-in preset"
 
+out=$(run_cgi POST 'action=load&name=bw683s2')
+printf '%s\n' "$out" | grep -q '"preset":"bw683s2"' || fail "load bw683s2 preset: $out"
+printf '%s\n' "$out" | grep -q '"presets":\[[^]]*"bw683s2"' || fail "bw683s2 not listed: $out"
+printf '%s\n' "$out" | grep -q '"applied":true' || fail "bw683s2 should apply: $out"
+for want in bass=0 treble=0 loudness=0 peq1=60:0.0:0.70 peq2=2000:2.5:1.40 peq3=3700:-1.5:2.50 peq4=6000:1.5:2.50 peq5=10000:-2.0:2.00 shaper=0; do
+	grep -qx -- "$want" "$CONF" || fail "bw683s2 $want: $(cat "$CONF")"
+done
+out=$(run_cgi POST 'action=delete&name=bw683s2')
+printf '%s\n' "$out" | grep -q '"ok":false' || fail "built-in bw683s2 deleted: $out"
+pass "load B&W 683 S2 preset"
+
+out=$(run_cgi POST 'action=load&name=bronze50')
+printf '%s\n' "$out" | grep -q '"preset":"bronze50"' || fail "load bronze50 preset: $out"
+printf '%s\n' "$out" | grep -q '"presets":\[[^]]*"bronze50"' || fail "bronze50 not listed: $out"
+for want in bass=0 treble=0 loudness=0 peq1=78:2.5:1.00 peq2=250:0.0:0.70 peq3=1000:0.0:0.70 peq4=4000:0.0:0.70 peq5=12000:0.0:1.00 shaper=0; do
+	grep -qx -- "$want" "$CONF" || fail "bronze50 $want: $(cat "$CONF")"
+done
+pass "load Monitor Audio Bronze 50 preset"
+
+out=$(run_cgi POST 'action=load&name=radius90hd')
+printf '%s\n' "$out" | grep -q '"preset":"radius90hd"' || fail "load radius90hd preset: $out"
+printf '%s\n' "$out" | grep -q '"presets":\[[^]]*"radius90hd"' || fail "radius90hd not listed: $out"
+for want in bass=0 treble=0 loudness=0 peq1=55:-4.0:1.00 peq2=110:2.5:1.00 peq3=1000:0.0:0.70 peq4=4000:0.0:0.70 peq5=12000:0.0:1.00 shaper=0; do
+	grep -qx -- "$want" "$CONF" || fail "radius90hd $want: $(cat "$CONF")"
+done
+pass "load Monitor Audio Radius 90HD preset"
+
 out=$(run_cgi POST 'action=save_as&name=Living+Room')
 printf '%s\n' "$out" | grep -q '"ok":true' || fail "save_as not ok: $out"
 [ -f "$PRESETS/Living Room.conf" ] || fail "custom preset file missing"
@@ -106,15 +134,29 @@ printf '%s\n' "$out" | grep -q '"ok":true' || fail "load custom not ok: $out"
 printf '%s\n' "$out" | grep -q '"preset":"Living Room"' || fail "load custom name: $out"
 pass "load custom preset"
 
-out=$(run_cgi POST 'action=save&preset=custom&bass=99&treble=0&loudness=0&eq60=0&eq250=0&eq1k=0&eq4k=0&eq12k=0&shaper=0')
+out=$(run_cgi POST 'action=save&preset=custom&bass=99&treble=0&loudness=0&peq1=1000:0:1&peq2=1000:0:1&peq3=1000:0:1&peq4=1000:0:1&peq5=1000:0:1&shaper=0')
 printf '%s\n' "$out" | grep -q '"ok":false' || fail "invalid bass accepted: $out"
 pass "reject invalid bass"
+
+for bad in 40:1:1 17000:1:1 1000:16:1 1000:1:0.2 1000:1:11 1000:1 'x:1:1' '' '1000:1:1+1000:1:1' '1000:1:1;id'; do
+	out=$(run_cgi POST "action=save&preset=custom&bass=0&treble=0&loudness=0&peq1=60:0:1&peq2=$bad&peq3=1000:0:1&peq4=1000:0:1&peq5=1000:0:1&shaper=0")
+	printf '%s\n' "$out" | grep -q 'invalid_peq' || fail "bad filter '$bad' accepted: $out"
+done
+pass "reject invalid filters"
+
+printf 'preset=Old\nbass=2\neq60=5\neq250=-3\neq1k=0\neq4k=1\neq12k=-10\n' > "$PRESETS/Old.conf"
+out=$(run_cgi POST 'action=load&name=Old')
+for want in peq1=60:7.5:0.70 peq2=250:-4.5:0.70 peq3=1000:0.0:0.70 peq4=4000:1.5:0.70 peq5=12000:-15.0:1.00; do
+	grep -qx -- "$want" "$CONF" || fail "old profile $want: $(cat "$CONF")"
+done
+rm -f "$PRESETS/Old.conf"
+pass "old fixed-band profile converts"
 
 out=$(run_cgi POST 'action=save_as&name=Bad/Name' 'http://zp100.test')
 printf '%s\n' "$out" | grep -q '"ok":false' || fail "invalid preset name accepted: $out"
 pass "reject invalid preset name"
 
-out=$(run_cgi POST 'action=save&preset=custom&bass=1&treble=0&loudness=0&eq60=0&eq250=0&eq1k=0&eq4k=0&eq12k=0&shaper=0' 'http://evil.test')
+out=$(run_cgi POST 'action=save&preset=custom&bass=1&treble=0&loudness=0&peq1=1000:0:1&peq2=1000:0:1&peq3=1000:0:1&peq4=1000:0:1&peq5=1000:0:1&shaper=0' 'http://evil.test')
 printf '%s\n' "$out" | grep -q 'origin_check_failed' || fail "cross-origin POST allowed: $out"
 pass "reject cross-origin POST"
 

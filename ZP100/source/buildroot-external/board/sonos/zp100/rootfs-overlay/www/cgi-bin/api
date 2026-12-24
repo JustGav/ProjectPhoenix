@@ -207,25 +207,25 @@ save_dsp_field() {
 	bass=$(dsp_field "$cur" bass)
 	treble=$(dsp_field "$cur" treble)
 	loudness=$(dsp_field "$cur" loudness)
-	eq60=$(dsp_field "$cur" eq60)
-	eq250=$(dsp_field "$cur" eq250)
-	eq1k=$(dsp_field "$cur" eq1k)
-	eq4k=$(dsp_field "$cur" eq4k)
-	eq12k=$(dsp_field "$cur" eq12k)
+	peq1=$(dsp_field "$cur" peq1)
+	peq2=$(dsp_field "$cur" peq2)
+	peq3=$(dsp_field "$cur" peq3)
+	peq4=$(dsp_field "$cur" peq4)
+	peq5=$(dsp_field "$cur" peq5)
 	shaper=$(dsp_field "$cur" shaper)
 	[ "$loudness" = "true" ] && loudness=1 || loudness=0
 	case "$field" in
 		bass) bass=$val ;;
 		treble) treble=$val ;;
 		loudness) valid_bool "$val" || fail "400 Bad Request" "invalid_loudness"; loudness=$(norm_bool "$val") ;;
-		eq60) eq60=$val ;;
-		eq250) eq250=$val ;;
-		eq1k) eq1k=$val ;;
-		eq4k) eq4k=$val ;;
-		eq12k) eq12k=$val ;;
+		peq1) peq1=$val ;;
+		peq2) peq2=$val ;;
+		peq3) peq3=$val ;;
+		peq4) peq4=$val ;;
+		peq5) peq5=$val ;;
 		shaper) shaper=$val ;;
 	esac
-	body="action=save&preset=custom&bass=${bass}&treble=${treble}&loudness=${loudness}&eq60=${eq60}&eq250=${eq250}&eq1k=${eq1k}&eq4k=${eq4k}&eq12k=${eq12k}&shaper=${shaper}"
+	body="action=save&preset=custom&bass=${bass}&treble=${treble}&loudness=${loudness}&peq1=${peq1}&peq2=${peq2}&peq3=${peq3}&peq4=${peq4}&peq5=${peq5}&shaper=${shaper}"
 	emit_dsp POST "$body"
 }
 
@@ -243,7 +243,7 @@ method="${REQUEST_METHOD:-GET}"
 case "$route" in
 /|/index)
 	hdr "200 OK"
-	printf '%s\n' '{"ok":true,"endpoints":["/cgi-bin/api/status","/cgi-bin/api/volume","/cgi-bin/api/mute","/cgi-bin/api/amp","/cgi-bin/api/sub","/cgi-bin/api/input","/cgi-bin/api/standby","/cgi-bin/api/lineout","/cgi-bin/api/linein","/cgi-bin/api/temps","/cgi-bin/api/sendspin","/cgi-bin/api/sendspin/name","/cgi-bin/api/sendspin/port","/cgi-bin/api/sendspin/url","/cgi-bin/api/sendspin/unpaired","/cgi-bin/api/sendspin/enabled","/cgi-bin/api/dsp","/cgi-bin/api/dsp/presets","/cgi-bin/api/dsp/preset","/cgi-bin/api/dsp/bass","/cgi-bin/api/dsp/treble","/cgi-bin/api/dsp/loudness","/cgi-bin/api/dsp/eq60","/cgi-bin/api/dsp/eq250","/cgi-bin/api/dsp/eq1k","/cgi-bin/api/dsp/eq4k","/cgi-bin/api/dsp/eq12k","/cgi-bin/api/dsp/shaper","/cgi-bin/api/dsp/save_as","/cgi-bin/api/dsp/delete"]}'
+	printf '%s\n' '{"ok":true,"endpoints":["/cgi-bin/api/status","/cgi-bin/api/volume","/cgi-bin/api/mute","/cgi-bin/api/amp","/cgi-bin/api/sub","/cgi-bin/api/input","/cgi-bin/api/standby","/cgi-bin/api/lineout","/cgi-bin/api/linein","/cgi-bin/api/temps","/cgi-bin/api/sendspin","/cgi-bin/api/sendspin/name","/cgi-bin/api/sendspin/port","/cgi-bin/api/sendspin/url","/cgi-bin/api/sendspin/unpaired","/cgi-bin/api/sendspin/enabled","/cgi-bin/api/dsp","/cgi-bin/api/dsp/presets","/cgi-bin/api/dsp/preset","/cgi-bin/api/dsp/bass","/cgi-bin/api/dsp/treble","/cgi-bin/api/dsp/loudness","/cgi-bin/api/dsp/peq1","/cgi-bin/api/dsp/peq2","/cgi-bin/api/dsp/peq3","/cgi-bin/api/dsp/peq4","/cgi-bin/api/dsp/peq5","/cgi-bin/api/dsp/shaper","/cgi-bin/api/dsp/save_as","/cgi-bin/api/dsp/delete"]}'
 	;;
 /status)
 	[ "$method" = GET ] || fail "405 Method Not Allowed" "method_not_allowed"
@@ -393,7 +393,7 @@ case "$route" in
 		fail "405 Method Not Allowed" "method_not_allowed"
 	fi
 	;;
-/dsp/bass|/dsp/treble|/dsp/loudness|/dsp/eq60|/dsp/eq250|/dsp/eq1k|/dsp/eq4k|/dsp/eq12k|/dsp/shaper)
+/dsp/bass|/dsp/treble|/dsp/loudness|/dsp/peq1|/dsp/peq2|/dsp/peq3|/dsp/peq4|/dsp/peq5|/dsp/shaper)
 	field=${route#/dsp/}
 	if [ "$method" = GET ]; then
 		cur=$(dsp_payload "$(dsp_call GET)")
