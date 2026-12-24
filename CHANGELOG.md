@@ -4,7 +4,17 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
-## 2026.12.24-1534
+## 2026.12.24-1645
+
+**Line In works, with a fast path to the speaker and sharing to Music Assistant.** Update from the dashboard's **Firmware** card. The DSP driver changed, so updating the apps alone is not enough.
+
+- **Line In plays.** Before this release, choosing Line In played nothing: the DSP driver discarded the audio. It now captures the RCA line input.
+- **Low delay.** The line-in goes straight from the input to the speaker inside the driver, without passing through any app. About 3 to 15 ms of audio waits to be played, on top of the DSP's own processing.
+- **Line In switch.** The Line In row of the **Status** card's player list has an on/off switch like the other players. On: the speaker plays the line-in whenever something is plugged in, following the priority order, and other sources wait. Off: the line-in is ignored. The setting is kept across restarts, and the **Input** selector on the Audio & Amp card is the same setting. It starts off.
+- **Share it with Music Assistant.** While Line In is on, the SendSpin player also offers the line-in as a SendSpin source. Enable Music Assistant's **Sendspin Source** plugin and the speaker's line-in appears as a live input that any player or group can play. Other speakers play it later than this speaker's own fast path, because Music Assistant buffers to keep its players in step.
+- **Standby.** A speaker sending its line-in to Music Assistant stays awake, even when it is not playing anything itself.
+- Tested on one speaker with music on the line-in: clean by ear through the fast path and on a second speaker through Music Assistant. The line-in arrives at 44.1 kHz with no gaps. The SendSpin app uses about 44% of the CPU while it sends the line-in.
+
 
 **Music Assistant follows a speaker that changes address.** Update from the dashboard's **Firmware** card. Only the startup scripts changed; the apps are the same as 1436.
 

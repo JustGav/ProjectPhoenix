@@ -72,6 +72,19 @@ static bool eq = true;
 module_param(eq, bool, 0444);
 MODULE_PARM_DESC(eq, "Add the band EQ stages to the DSP program (only if the firmware matches)");
 
+static int cap_kb = 32;
+module_param(cap_kb, int, 0444);
+MODULE_PARM_DESC(cap_kb, "Line-in capture ring in KiB (power of two, 4..256)");
+
+/* Line-in monitor delay. It starts playing once mon_ms of audio is waiting
+ * and never lets more than mon_max_ms wait. Read at "monitor 1". */
+static int mon_ms = 6;
+module_param(mon_ms, int, 0644);
+MODULE_PARM_DESC(mon_ms, "Line-in monitor: ms queued before it starts");
+static int mon_max_ms = 15;
+module_param(mon_max_ms, int, 0644);
+MODULE_PARM_DESC(mon_max_ms, "Line-in monitor: most ms ever queued");
+
 static bool close_drain = true;
 module_param(close_drain, bool, 0644);
 MODULE_PARM_DESC(close_drain, "Wait for queued PCM to play when the last writer closes");
@@ -86,6 +99,8 @@ static struct {
 	struct zdsp z;
 	void __iomem *base;
 	u8 *ring;
+	u8 *cap;
+	int cap_users;
 	wait_queue_head_t wq;
 	struct delayed_work poll;
 	enum zd_state state;
@@ -116,7 +131,9 @@ static void zd_wr(void *hw, unsigned int reg, u16 val)
 
 static int zd_pending(void)
 {
-	return zdsp_ring_fill(&zd.z) || zdsp_dsp_buffered(&zd.z);
+	/* Line-in needs the input requests serviced even when nothing plays. */
+	return zdsp_ring_fill(&zd.z) || zdsp_dsp_buffered(&zd.z) ||
+	       zd.z.cap_on || zd.z.mon_on;
 }
 
 /*
@@ -166,6 +183,51 @@ static void zd_service(void)
 static void zd_poll_fn(struct work_struct *w)
 {
 	zd_service();
+}
+
+/* 44.1 kHz stereo s16 is 176.4 bytes per ms. */
+static u32 zd_ms_bytes(int ms)
+{
+	if (ms < 1)
+		ms = 1;
+	if (ms > 200)
+		ms = 200;
+	return ((u32)ms * 1764 / 10) & ~3u;
+}
+
+static void zd_kick(void)
+{
+	zd_irq_set(1);
+	mod_delayed_work(system_wq, &zd.poll, 0);
+}
+
+static void zd_set_monitor(int on)
+{
+	mutex_lock(&zd.lock);
+	zdsp_monitor(&zd.z, on, zd_ms_bytes(mon_ms), zd_ms_bytes(mon_max_ms));
+	mutex_unlock(&zd.lock);
+	wake_up_interruptible_all(&zd.wq);
+	zd_kick();
+}
+
+static void zd_set_capture(struct file *f, int on)
+{
+	int was = f->private_data != NULL;
+
+	if (!zd.cap || on == was)
+		return;
+	f->private_data = on ? (void *)1 : NULL;
+	mutex_lock(&zd.lock);
+	if (on && zd.cap_users++ == 0) {
+		zdsp_cap_flush(&zd.z);
+		zd.z.cap_on = 1;
+	} else if (!on && --zd.cap_users == 0) {
+		zd.z.cap_on = 0;
+		zdsp_cap_flush(&zd.z);
+	}
+	mutex_unlock(&zd.lock);
+	wake_up_interruptible_all(&zd.wq);
+	zd_kick();
 }
 
 static irqreturn_t zd_irq_hard(int i, void *d)
@@ -412,6 +474,9 @@ static void zd_stop(void)
 
 static int zd_open(struct inode *ino, struct file *f)
 {
+	/* misc_open() left the miscdevice here; this driver uses private_data
+	 * as the file's "capturing" flag. */
+	f->private_data = NULL;
 	if (f->f_mode & FMODE_WRITE) {
 		mutex_lock(&zd.lock);
 		zd.writers++;
@@ -436,6 +501,7 @@ static int zd_release(struct inode *ino, struct file *f)
 {
 	int last = 0;
 
+	zd_set_capture(f, 0);
 	if (f->f_mode & FMODE_WRITE) {
 		mutex_lock(&zd.lock);
 		last = --zd.writers == 0;
@@ -474,6 +540,17 @@ static ssize_t zd_write(struct file *f, const char __user *buf, size_t count, lo
 				return -EIO;
 			continue;
 		}
+		if (zd.z.mon_on) {
+			/* Line-in has the output: other sources wait. */
+			mutex_unlock(&zd.lock);
+			if (done || (f->f_flags & O_NONBLOCK))
+				return done ? done : -EAGAIN;
+			ret = wait_event_interruptible(zd.wq,
+				zd.state != ZD_RUNNING || !zd.z.mon_on);
+			if (ret)
+				return ret;
+			continue;
+		}
 		span = zdsp_ring_wspan(&zd.z, &p);
 		if (span > count - done)
 			span = count - done;
@@ -509,8 +586,10 @@ static __poll_t zd_poll(struct file *f, poll_table *pt)
 	poll_wait(f, &zd.wq, pt);
 	if (zd.state != ZD_RUNNING)
 		return EPOLLERR;
-	if (zdsp_ring_space(&zd.z) >= 2)
+	if (zdsp_ring_space(&zd.z) >= 2 && !zd.z.mon_on)
 		mask |= EPOLLOUT | EPOLLWRNORM;
+	if (f->private_data && zdsp_cap_fill(&zd.z))
+		mask |= EPOLLIN | EPOLLRDNORM;
 	return mask;
 }
 
@@ -537,6 +616,24 @@ static long zd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		d = (int32_t)(zdsp_ring_fill(&zd.z) + 2 * zdsp_dsp_buffered(&zd.z));
 		mutex_unlock(&zd.lock);
 		return put_user(d, (int32_t __user *)up);
+	}
+	case ZP100_DSP_GET_CAPTURED: {
+		int32_t c;
+
+		mutex_lock(&zd.lock);
+		c = (int32_t)zdsp_cap_fill(&zd.z);
+		mutex_unlock(&zd.lock);
+		return put_user(c, (int32_t __user *)up);
+	}
+	case ZP100_DSP_CAPTURE: {
+		int32_t on;
+
+		if (get_user(on, (int32_t __user *)up))
+			return -EFAULT;
+		if (!zd.cap)
+			return -ENODEV;
+		zd_set_capture(f, on != 0);
+		return 0;
 	}
 	case ZP100_DSP_GET_VOLUME:
 		return put_user((int32_t)zd.z.vol, (int32_t __user *)up);
@@ -612,7 +709,42 @@ static long zd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 
 static ssize_t zd_read(struct file *f, char __user *buf, size_t count, loff_t *ppos)
 {
-	return -EINVAL;		/* line-in capture is not implemented */
+	long ret;
+
+	if (!f->private_data)
+		return -EINVAL;		/* ZP100_DSP_CAPTURE first */
+	count &= ~3u;			/* whole stereo frames */
+	if (!count)
+		return 0;
+	for (;;) {
+		u8 *p;
+		u32 span;
+
+		mutex_lock(&zd.lock);
+		if (zd.state != ZD_RUNNING) {
+			mutex_unlock(&zd.lock);
+			return -EIO;
+		}
+		span = zdsp_cap_rspan(&zd.z, &p);
+		if (span) {
+			if (span > count)
+				span = count;
+			if (copy_to_user(buf, p, span)) {
+				mutex_unlock(&zd.lock);
+				return -EFAULT;
+			}
+			zdsp_cap_consume(&zd.z, span);
+			mutex_unlock(&zd.lock);
+			return span;
+		}
+		mutex_unlock(&zd.lock);
+		if (f->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+		ret = wait_event_interruptible(zd.wq,
+			zd.state != ZD_RUNNING || zdsp_cap_fill(&zd.z));
+		if (ret)
+			return ret;
+	}
 }
 
 static const struct file_operations zd_fops = {
@@ -670,6 +802,12 @@ static int zd_proc_show(struct seq_file *m, void *v)
 		   st.bytes_to_dsp, st.chunks, st.done_entries, st.in_acks);
 	seq_printf(m, "ocq_full=%u\nunknown_entries=%u\nmbox_cmds=%u\nmbox_timeouts=%u\n",
 		   st.ocq_full, st.unknown_entries, st.mbox_cmds, st.mbox_timeouts);
+	seq_printf(m, "monitor=%d\nmonitor_hold=%d\nmonitor_prime=%u\nmonitor_target=%u\n",
+		   zd.z.mon_on, zd.z.mon_hold, zd.z.mon_prime, zd.z.mon_target);
+	seq_printf(m, "capture=%d\ncapture_size=%u\ncapture_fill=%u\n",
+		   zd.z.cap_on, zd.z.cap_size, zdsp_cap_fill(&zd.z));
+	seq_printf(m, "in_bytes=%u\nin_last=%u\nin_overruns=%u\nin_bad=%u\nmon_drops=%u\nmon_underruns=%u\n",
+		   st.in_bytes, st.in_last, st.in_overruns, st.in_bad, st.mon_drops, st.mon_underruns);
 	seq_puts(m, "params=");
 	for (i = 0; i < ZDSP_PARAM_WORDS; i++)
 		seq_printf(m, "%s%04x", i ? " " : "", params[i]);
@@ -701,6 +839,10 @@ static ssize_t zd_proc_write(struct file *f, const char __user *buf, size_t coun
 		zd_stop();
 		return count;
 	}
+	if (strncmp(cmd, "monitor ", 8) == 0 && (cmd[8] == '0' || cmd[8] == '1')) {
+		zd_set_monitor(cmd[8] == '1');
+		return count;
+	}
 	return -EINVAL;
 }
 
@@ -721,6 +863,10 @@ static int __init zd_init(void)
 
 	if (ring_kb < 8 || ring_kb > 256 || (ring_kb & (ring_kb - 1))) {
 		pr_err(DRV ": ring_kb must be a power of two, 8..256\n");
+		return -EINVAL;
+	}
+	if (cap_kb && (cap_kb < 4 || cap_kb > 256 || (cap_kb & (cap_kb - 1)))) {
+		pr_err(DRV ": cap_kb must be 0 or a power of two, 4..256\n");
 		return -EINVAL;
 	}
 	ring_size = (u32)ring_kb * 1024;
@@ -744,12 +890,20 @@ static int __init zd_init(void)
 		goto err_unmap;
 	}
 	zdsp_init(&zd.z, NULL, zd_rd, zd_wr, zd.ring, ring_size);
+	if (cap_kb) {
+		zd.cap = vmalloc((u32)cap_kb * 1024);
+		if (!zd.cap) {
+			ret = -ENOMEM;
+			goto err_ring;
+		}
+		zdsp_cap_init(&zd.z, zd.cap, (u32)cap_kb * 1024);
+	}
 	zd.z.eq_patch = eq;
 	zdsp_fw_tables(&zd.z, NULL);
 
 	ret = misc_register(&zd_misc);
 	if (ret)
-		goto err_ring;
+		goto err_cap;
 
 	zd.proc_dir = proc_mkdir("driver/audio", NULL);
 	if (zd.proc_dir)
@@ -760,6 +914,8 @@ static int __init zd_init(void)
 		zd_boot();	/* failure is reported in /proc; "boot" retries */
 	return 0;
 
+err_cap:
+	vfree(zd.cap);
 err_ring:
 	vfree(zd.ring);
 err_unmap:
@@ -775,6 +931,7 @@ static void __exit zd_exit(void)
 		proc_remove(zd.proc_dir);
 	}
 	misc_deregister(&zd_misc);
+	vfree(zd.cap);
 	vfree(zd.ring);
 	iounmap(zd.base);
 }

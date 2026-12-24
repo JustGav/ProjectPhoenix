@@ -490,6 +490,105 @@ u32 zdsp_dsp_buffered(const struct zdsp *z)
 	return (u32)(z->ep - z->sp) - (u32)(z->rp - z->wp);
 }
 
+u32 zdsp_out_pending(const struct zdsp *z)
+{
+	return zdsp_ring_fill(z) + 2 * zdsp_dsp_buffered(z);
+}
+
+/* ---------- line-in ---------- */
+
+void zdsp_cap_init(struct zdsp *z, u8 *buf, u32 size)
+{
+	z->cap = buf;
+	z->cap_size = buf ? size : 0;
+	z->cap_head = z->cap_tail = 0;
+}
+
+u32 zdsp_cap_rspan(const struct zdsp *z, u8 **ptr)
+{
+	u32 off = z->cap_tail & (z->cap_size - 1);
+	u32 span = z->cap_size - off, fill = zdsp_cap_fill(z);
+
+	*ptr = z->cap + off;
+	return span < fill ? span : fill;
+}
+
+void zdsp_cap_consume(struct zdsp *z, u32 n)
+{
+	z->cap_tail += n;
+}
+
+void zdsp_cap_flush(struct zdsp *z)
+{
+	z->cap_tail = z->cap_head;
+}
+
+void zdsp_monitor(struct zdsp *z, int on, u32 prime, u32 target)
+{
+	/* Turning it on again only updates the delays: no re-prime, no gap. */
+	if (on && !z->mon_on) {
+		zdsp_ring_discard(z);
+		z->mon_hold = 1;
+	}
+	z->mon_prime = prime & ~3u;
+	z->mon_target = target < z->mon_prime ? z->mon_prime : target;
+	z->mon_on = on;
+}
+
+/* Read n bytes (even) of DSP memory at addr into a power-of-two ring. */
+static void dsp_to_ring(struct zdsp *z, u16 addr, u8 *buf, u32 size, u32 *head, u32 n)
+{
+	u32 words = n / 2;
+
+	z->wr(z->hw, ZDSP_HPIA, addr);
+	while (words--) {
+		u16 v = z->rd(z->hw, ZDSP_HPID_INC);
+		u32 off = *head & (size - 1);
+
+		buf[off] = (u8)v;
+		buf[off + 1] = (u8)(v >> 8);
+		*head += 2;
+	}
+}
+
+/* Stock dsp_input_copy: the block is e[2] bytes at DSP word address e[1]. */
+static void input_block(struct zdsp *z, u16 addr, u16 len)
+{
+	u32 n = len, i;
+	int to_cap, to_mon;
+
+	if (!z->cap_on && !z->mon_on)
+		return;
+	if (n == 0 || (n & 1) || n > ZDSP_IN_MAX) {
+		z->st.in_bad++;
+		return;
+	}
+	z->st.in_bytes += n;
+	z->st.in_last = len;
+	to_cap = z->cap_on && z->cap_size;
+	if (to_cap && z->cap_size - zdsp_cap_fill(z) < n) {
+		z->st.in_overruns++;
+		to_cap = 0;
+	}
+	to_mon = z->mon_on;
+	if (to_mon && (zdsp_out_pending(z) + n > z->mon_target || zdsp_ring_space(z) < n)) {
+		z->st.mon_drops++;
+		to_mon = 0;
+	}
+	if (to_cap) {
+		u32 from = z->cap_head;
+
+		dsp_to_ring(z, addr, z->cap, z->cap_size, &z->cap_head, n);
+		for (i = 0; to_mon && i < n; i++)
+			z->ring[(z->ring_head + i) & (z->ring_size - 1)] =
+				z->cap[(from + i) & (z->cap_size - 1)];
+		if (to_mon)
+			z->ring_head += n;
+	} else if (to_mon) {
+		dsp_to_ring(z, addr, z->ring, z->ring_size, &z->ring_head, n);
+	}
+}
+
 /* Write n bytes (even) from the ring tail into DSP memory at addr. */
 static void ring_to_dsp(struct zdsp *z, u16 addr, u32 n)
 {
@@ -532,10 +631,11 @@ int zdsp_service(struct zdsp *z)
 		}
 	}
 
-	/* Input (line-in capture) requests: acknowledge without copying, like
-	 * a reader that drops the data. Capture is not supported yet. */
+	/* Input (line-in) requests: copy the block if capture or the monitor
+	 * wants it, then acknowledge it as stock does. */
 	for (guard = 0; guard < ZDSP_Q_ENTRIES && zdsp_cq_get(z, z->icq, e) == 0; guard++) {
 		if (e[0] == ZDSP_ENT_IN) {
+			input_block(z, e[1], e[2]);
 			e[0] |= 0x80;
 			e[3] = 0;
 			if (zdsp_cq_put(z, z->icq_res, e) == 0)
@@ -543,6 +643,19 @@ int zdsp_service(struct zdsp *z)
 		} else {
 			z->st.unknown_entries++;
 		}
+	}
+
+	/* Monitor: hold the output until mon_prime bytes are waiting, at the
+	 * start and again whenever it has run dry. */
+	if (z->mon_on) {
+		if (!z->mon_hold && zdsp_out_pending(z) == 0) {
+			z->mon_hold = 1;
+			z->st.mon_underruns++;
+		}
+		if (z->mon_hold && zdsp_ring_fill(z) >= z->mon_prime)
+			z->mon_hold = 0;
+		if (z->mon_hold)
+			return freed;
 	}
 
 	/* Output: as stock dsp_output_copy, contiguous chunks of <= 0x900. */

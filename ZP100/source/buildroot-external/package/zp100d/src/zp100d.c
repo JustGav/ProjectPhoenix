@@ -232,6 +232,7 @@ typedef struct {
 	bool input_linein;    /* false=sendspin, true=linein */
 	bool lineout_fixed;   /* false=variable, true=fixed */
 	bool audio_playing;   /* SendSpin stream currently active */
+	bool capture_active;  /* a SendSpin source is streaming the line-in */
 	int standby_timeout_s; /* idle seconds before amp off; 0 disables */
 	int64_t last_audio_ms;
 	uint8_t keymask;
@@ -465,6 +466,28 @@ static void dsp_restart(int fd, zp100_state_t *s)
 		fprintf(stderr, "zp100d: DSP reboot failed (see /proc/driver/audio/dsp)\n");
 }
 
+/*
+ * Line-in monitor: while line-in is the selected input and connected, the DSP
+ * driver copies each captured block straight to the output ("monitor 1"),
+ * the shortest path to the DAC; other sources wait. Re-sent every few
+ * seconds (harmless while on) so a reloaded driver picks it up again.
+ */
+static int g_mon_sent = -1;
+static int64_t g_mon_next_ms;
+
+static void dsp_sync_monitor(const zp100_state_t *s, int64_t now)
+{
+	int want = (s->input_linein && s->linein_connected && !g_dsp_stopped) ? 1 : 0;
+
+	if (want == g_mon_sent && now < g_mon_next_ms) return;
+	g_mon_next_ms = now + 5000;
+	if (dsp_proc_cmd(want ? "monitor 1" : "monitor 0") == 0) {
+		if (want != g_mon_sent)
+			fprintf(stderr, "zp100d: line-in monitor %s\n", want ? "on" : "off");
+		g_mon_sent = want;
+	}
+}
+
 static void rc_set_led(int fd, zp100_state_t *s, uint8_t colour);
 
 static void rc_push_mute_and_amp(int fd, zp100_state_t *s, bool eff_mute)
@@ -669,7 +692,7 @@ static const char *input_playing_name(const zp100_state_t *s)
 static int standby_remaining_s(const zp100_state_t *s)
 {
 	int64_t elapsed;
-	if (s->standby_timeout_s <= 0 || audio_is_playing(s) || !s->amp_power) return 0;
+	if (s->standby_timeout_s <= 0 || audio_is_playing(s) || s->capture_active || !s->amp_power) return 0;
 	elapsed = (monotonic_ms() - s->last_audio_ms) / 1000;
 	if (elapsed >= s->standby_timeout_s) return 0;
 	return s->standby_timeout_s - (int)elapsed;
@@ -692,7 +715,8 @@ static void wake_amp_for_audio(int m16_fd, zp100_state_t *s)
 static void check_standby(int m16_fd, zp100_state_t *s)
 {
 	int64_t idle_s;
-	if (audio_is_playing(s)) {
+	/* The DSP stops with the amp, so a line-in capture keeps both awake. */
+	if (audio_is_playing(s) || s->capture_active) {
 		wake_amp_for_audio(m16_fd, s);
 		return;
 	}
@@ -773,6 +797,46 @@ static int dsp_push_volume(const zp100_state_t *s)
  */
 struct zp100_dsp_tone { int32_t which; int32_t value; };	/* 0 = bass, 1 = treble */
 #define ZP100_DSP_SET_TONE _IOW('Z', 15, struct zp100_dsp_tone)
+
+/*
+ * Line-in on/off (the dashboard's Line In switch, and the Input selector): kept in
+ * linein.conf as enabled=0|1 so it survives a restart. Off by default.
+ */
+static const char *linein_conf_path(void)
+{
+	const char *p = getenv("ZP100D_LINEIN_CONF");
+	return (p && p[0]) ? p : "/jffs/pp-settings/linein.conf";
+}
+
+static bool linein_conf_load(void)
+{
+	FILE *f = fopen(linein_conf_path(), "r");
+	char line[64];
+	bool on = false;
+
+	if (!f) return false;
+	while (fgets(line, sizeof line, f))
+		if (strncmp(line, "enabled=", 8) == 0)
+			on = line[8] == '1';
+	fclose(f);
+	return on;
+}
+
+static void linein_conf_save(bool on)
+{
+	char tmp[256];
+	FILE *f;
+
+	if (linein_conf_load() == on && access(linein_conf_path(), F_OK) == 0) return;
+	snprintf(tmp, sizeof tmp, "%s.new", linein_conf_path());
+	f = fopen(tmp, "w");
+	if (!f) return;
+	fprintf(f, "# Line-in on/off. Written by zp100d (dashboard Line In switch).\nenabled=%d\n", on ? 1 : 0);
+	if (fflush(f) == 0 && fsync(fileno(f)) == 0 && fclose(f) == 0)
+		rename(tmp, linein_conf_path());
+	else
+		unlink(tmp);
+}
 
 static const char *dsp_conf_path(void)
 {
@@ -1249,7 +1313,7 @@ static void format_status_json(const zp100_state_t *s, char *out, size_t cap)
 	         "\"fault\":%d,\"thermal\":%d,\"overload\":%d,\"auto_muted\":%s,"
 	         "\"amp_temp_c\":%s,\"cpu_temp_c\":%s,"
 	         "\"sub_connected\":%s,\"sub_enabled\":%s,\"crossover_hz\":%d,"
-	         "\"linein_connected\":%s,\"linein_passthrough\":%s,"
+	         "\"linein_connected\":%s,\"linein_passthrough\":%s,\"capture_active\":%s,"
 	         "\"input\":\"%s\",\"playing\":%s,\"input_playing\":\"%s\","
 	         "\"standby_timeout_s\":%d,\"standby_remaining_s\":%d,"
 	         "\"lineout_mode\":\"%s\",\"keymask\":%u,\"m16_connected\":%s",
@@ -1261,6 +1325,7 @@ static void format_status_json(const zp100_state_t *s, char *out, size_t cap)
 	         s->crossover_hz,
 	         s->linein_connected ? "true" : "false",
 	         s->linein_passthrough ? "true" : "false",
+	         s->capture_active ? "true" : "false",
 	         s->input_linein ? "linein" : "sendspin",
 	         audio_is_playing(s) ? "true" : "false",
 	         input_playing_name(s),
@@ -1394,6 +1459,7 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 	if (strcmp(cmd, "set_linein") == 0 && n == 2) {
 		s->linein_passthrough = (atoi(arg) != 0);
 		s->input_linein = s->linein_passthrough;
+		linein_conf_save(s->input_linein);
 		format_status_json(s, resp, rcap);
 		return;
 	}
@@ -1408,6 +1474,7 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 			snprintf(resp, rcap, "{\"ok\":false,\"error\":\"bad_input\"}\n");
 			return;
 		}
+		linein_conf_save(s->input_linein);
 		format_status_json(s, resp, rcap);
 		return;
 	}
@@ -1419,6 +1486,17 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 		}
 		s->standby_timeout_s = v;
 		mark_audio_activity(s);
+		format_status_json(s, resp, rcap);
+		return;
+	}
+	if (strcmp(cmd, "capture_active") == 0 && n == 2) {
+		if (strcmp(arg, "0") != 0 && strcmp(arg, "1") != 0) {
+			snprintf(resp, rcap, "{\"ok\":false,\"error\":\"bad_capture_active\"}\n");
+			return;
+		}
+		s->capture_active = (arg[0] == '1');
+		if (s->capture_active) wake_amp_for_audio(m16_fd, s);
+		else mark_audio_activity(s);
 		format_status_json(s, resp, rcap);
 		return;
 	}
@@ -1624,6 +1702,7 @@ int main(int argc, char **argv)
 
 	zp100_state_t st;
 	state_init(&st);
+	st.input_linein = st.linein_passthrough = linein_conf_load();
 	zpxl_parser_t parser;
 	memset(&parser, 0, sizeof(parser));
 
@@ -1672,6 +1751,7 @@ int main(int argc, char **argv)
 			if (errno == EINTR) continue;
 			break;
 		}
+		dsp_sync_monitor(&st, monotonic_ms());
 
 		if (idx_m16_srv >= 0 && (pfds[idx_m16_srv].revents & POLLIN)) {
 			int c = accept(m16_srv, NULL, NULL);

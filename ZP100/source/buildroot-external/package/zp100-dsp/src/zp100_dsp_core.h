@@ -61,6 +61,7 @@ typedef int32_t s32;
 #define ZDSP_OUTBUF		(ZDSP_Q_OCQ + 4 * ZDSP_Q_WORDS)	/* 0x520 */
 #define ZDSP_OUTBUF_WORDS	0x1400
 #define ZDSP_CHUNK_MAX		0x900	/* bytes per output chunk */
+#define ZDSP_IN_MAX		0x1000	/* largest input block we copy, bytes */
 
 /* Queue entry types. */
 #define ZDSP_ENT_OUT		1
@@ -140,6 +141,12 @@ struct zdsp_stats {
 	u32 unknown_entries;
 	u32 mbox_cmds;
 	u32 mbox_timeouts;
+	u32 in_bytes;		/* line-in bytes copied from the DSP */
+	u32 in_overruns;	/* blocks dropped: capture ring full */
+	u32 in_bad;		/* blocks with an odd or oversized length */
+	u32 mon_drops;		/* blocks the monitor dropped (queue at target) */
+	u32 mon_underruns;	/* monitor ran dry and primed again */
+	u16 in_last;		/* length of the last input block */
 };
 
 struct zdsp {
@@ -157,6 +164,19 @@ struct zdsp {
 	u32 ring_size;
 	u32 ring_head;		/* bytes written by userspace */
 	u32 ring_tail;		/* bytes handed to the DSP */
+
+	/* Line-in. The DSP hands over each captured block (44.1 kHz stereo
+	 * s16, like the output) with an input request. cap_on: copy blocks to
+	 * the capture ring for readers. mon_on: play them at once by putting
+	 * them in the output ring. The monitor primes to mon_prime bytes
+	 * waiting (host ring + DSP buffer) and then drops any block that would
+	 * take that past mon_target, which bounds the delay; ADC and DAC share
+	 * the codec clock, so it does not drift. */
+	u8 *cap;
+	u32 cap_size;		/* power of two, 0 = no capture ring */
+	u32 cap_head, cap_tail;
+	int cap_on, mon_on, mon_hold;
+	u32 mon_prime, mon_target;
 
 	/* Volume and tone, stock semantics. */
 	u16 vol_table[ZDSP_VOL_TABLE];
@@ -245,6 +265,23 @@ void zdsp_ring_commit(struct zdsp *z, u32 n);
 void zdsp_ring_discard(struct zdsp *z);
 /* Words of PCM queued inside the DSP buffer. */
 u32 zdsp_dsp_buffered(const struct zdsp *z);
+/* Bytes waiting to be played: host ring plus DSP buffer. */
+u32 zdsp_out_pending(const struct zdsp *z);
+
+/* Line-in capture ring and monitor. zdsp_monitor sets the monitor's
+ * prime and target (bytes); turning it on drops what the host ring holds,
+ * so the line-in does not wait behind another source's audio. Calling it
+ * again while on only changes the delays. */
+void zdsp_cap_init(struct zdsp *z, u8 *buf, u32 size);
+static inline u32 zdsp_cap_fill(const struct zdsp *z)
+{
+	return z->cap_head - z->cap_tail;
+}
+/* Contiguous readable bytes at the tail (then zdsp_cap_consume). */
+u32 zdsp_cap_rspan(const struct zdsp *z, u8 **ptr);
+void zdsp_cap_consume(struct zdsp *z, u32 n);
+void zdsp_cap_flush(struct zdsp *z);
+void zdsp_monitor(struct zdsp *z, int on, u32 prime, u32 target);
 
 /* Band EQ. zdsp_eq_patch_ok: the firmware has the stock words the patch
  * relies on and nothing of its own in the EQ region. zdsp_set_eq stores the

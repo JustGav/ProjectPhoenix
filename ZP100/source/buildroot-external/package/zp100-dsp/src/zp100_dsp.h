@@ -67,6 +67,11 @@ struct zp100_dsp_eq10 {
 #define ZP100_DSP_FLUSH		_IO(ZP100_DSP_IOC, 2)	/* drop queued PCM */
 #define ZP100_DSP_DRAIN		_IO(ZP100_DSP_IOC, 3)	/* wait until played */
 #define ZP100_DSP_GET_DELAY	_IOR(ZP100_DSP_IOC, 11, int32_t)	/* queued bytes */
+/* Line-in capture: CAPTURE 1 on a file starts it (read() then returns
+ * 44.1 kHz stereo s16 as it is captured), 0 or closing the file stops it.
+ * GET_CAPTURED: bytes captured and not read yet. */
+#define ZP100_DSP_GET_CAPTURED	_IOR(ZP100_DSP_IOC, 12, int32_t)
+#define ZP100_DSP_CAPTURE	_IOW(ZP100_DSP_IOC, 13, int32_t)
 #define ZP100_DSP_SET_TONE	_IOW(ZP100_DSP_IOC, 15, struct zp100_dsp_tone)
 #define ZP100_DSP_GET_VOLUME	_IOR(ZP100_DSP_IOC, 21, int32_t)
 #define ZP100_DSP_SET_VOLUME	_IOW(ZP100_DSP_IOC, 22, struct zp100_dsp_volume)

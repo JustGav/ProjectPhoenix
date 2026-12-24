@@ -370,6 +370,138 @@ int main(int argc, char **argv)
 		      r[2] == 64 && r[3] == 0, "input ack entry");
 	}
 
+	/* --- line-in: capture ring and monitor --- */
+	{
+		static u8 cap[4096];
+		u16 e[4] = { ZDSP_ENT_IN, 0x3000, 64, 0 }, r[4];
+		u32 k, before, credit = 0, i, settled = 0;
+		u8 *p;
+		int clean = 1;
+
+		for (k = 0; k < 200 && zdsp_out_pending(&z); k++) {
+			sim_step(100000);
+			zdsp_service(&z);
+		}
+		CHECK(zdsp_out_pending(&z) == 0, "drained before line-in");
+		while (zdsp_cq_get(&z, ZDSP_Q_ICQ_RES, r) == 0)
+			;
+		zdsp_cap_init(&z, cap, sizeof(cap));
+		for (k = 0; k < 32; k++)
+			S.mem[0x3000 + k] = (u16)(0x1100 + k);
+
+		q_put(ZDSP_Q_ICQ, e);
+		zdsp_service(&z);
+		CHECK(zdsp_cap_fill(&z) == 0 && z.st.in_bytes == 0, "copied with capture off");
+
+		z.cap_on = 1;
+		q_put(ZDSP_Q_ICQ, e);
+		zdsp_service(&z);
+		k = zdsp_cap_rspan(&z, &p);
+		CHECK(k == 64 && p[0] == 0x00 && p[1] == 0x11 && p[62] == 31 && p[63] == 0x11, "capture bytes");
+		zdsp_cap_consume(&z, k);
+		CHECK(zdsp_cap_fill(&z) == 0 && z.st.in_last == 64, "capture consume");
+		CHECK(zdsp_cq_get(&z, ZDSP_Q_ICQ_RES, r) == 0 && r[0] == 0x83 && r[3] == 0, "capture still acked");
+
+		e[2] = 63;
+		q_put(ZDSP_Q_ICQ, e);
+		e[2] = ZDSP_IN_MAX + 2;
+		q_put(ZDSP_Q_ICQ, e);
+		zdsp_service(&z);
+		CHECK(z.st.in_bad == 2 && zdsp_cap_fill(&z) == 0, "bad input lengths");
+
+		e[2] = 64;
+		for (k = 0; k < 70; k++) {
+			q_put(ZDSP_Q_ICQ, e);
+			if (k % 8 == 7)
+				zdsp_service(&z);
+		}
+		zdsp_service(&z);
+		CHECK(zdsp_cap_fill(&z) == 4096 && z.st.in_overruns == 6, "capture overrun: fill %u overruns %u",
+		      zdsp_cap_fill(&z), z.st.in_overruns);
+		zdsp_cap_flush(&z);
+		z.cap_on = 0;
+
+		/* Another source's audio is queued: the monitor drops it. */
+		k = zdsp_ring_wspan(&z, &p);
+		memset(p, 0xee, k < 1000 ? k : 1000);
+		zdsp_ring_commit(&z, k < 1000 ? k : 1000);
+		zdsp_monitor(&z, 1, 256, 512);
+		CHECK(zdsp_ring_fill(&z) == 0 && z.mon_on, "monitor drops queued audio");
+		before = S.nplayed;
+		for (k = 0; k < 32; k++)
+			S.mem[0x3000 + k] = (u16)(0x2200 + k);
+		for (k = 0; k < 3; k++) {
+			q_put(ZDSP_Q_ICQ, e);
+			zdsp_service(&z);
+		}
+		CHECK(zdsp_dsp_buffered(&z) == 0 && zdsp_ring_fill(&z) == 192, "monitor holds until primed");
+		q_put(ZDSP_Q_ICQ, e);
+		zdsp_service(&z);
+		CHECK(zdsp_ring_fill(&z) == 0 && zdsp_dsp_buffered(&z) == 128, "monitor starts at prime");
+		for (k = 0; k < 5; k++) {
+			q_put(ZDSP_Q_ICQ, e);
+			zdsp_service(&z);
+		}
+		CHECK(zdsp_out_pending(&z) == 512 && z.st.mon_drops == 1, "monitor target: pending %u drops %u",
+		      zdsp_out_pending(&z), z.st.mon_drops);
+
+		/* Steady state: the DSP plays a block per block captured. */
+		for (k = 0; k < 400; k++) {
+			size_t was = S.nplayed;
+
+			credit += 32;
+			sim_step(credit);
+			credit -= (u32)(S.nplayed - was) / 2;
+			zdsp_service(&z);
+			q_put(ZDSP_Q_ICQ, e);
+			zdsp_service(&z);
+			if (k == 99)
+				settled = z.st.mon_drops;
+		}
+		/* Starting at the target it sheds a few blocks, then none. */
+		CHECK(z.st.mon_drops == settled && settled <= 8 && z.st.mon_underruns == 0,
+		      "monitor steady: drops %u (%u settling) underruns %u", z.st.mon_drops, settled, z.st.mon_underruns);
+		CHECK(zdsp_out_pending(&z) <= 512, "monitor delay bounded: %u", zdsp_out_pending(&z));
+		CHECK(S.nplayed - before >= 380 * 64 && S.played[before] == 0x00 && S.played[before + 1] == 0x22,
+		      "monitor played the line-in: %zu", S.nplayed - before);
+		for (i = before; i < S.nplayed; i++)
+			if (S.played[i] == 0xee)
+				clean = 0;
+		CHECK(clean, "other source played during the monitor");
+
+		/* Input stops: it runs dry, then primes again. */
+		for (k = 0; k < 20; k++) {
+			sim_step(100000);
+			zdsp_service(&z);
+		}
+		CHECK(z.st.mon_underruns == 1 && z.mon_hold && zdsp_out_pending(&z) == 0, "monitor underrun");
+		for (k = 0; k < 3; k++) {
+			q_put(ZDSP_Q_ICQ, e);
+			zdsp_service(&z);
+		}
+		CHECK(zdsp_dsp_buffered(&z) == 0, "monitor primes again");
+
+		/* Capture and monitor together. */
+		z.cap_on = 1;
+		q_put(ZDSP_Q_ICQ, e);
+		zdsp_service(&z);
+		CHECK(zdsp_cap_fill(&z) == 64 && zdsp_out_pending(&z) == 256, "capture with monitor: %u %u",
+		      zdsp_cap_fill(&z), zdsp_out_pending(&z));
+		k = zdsp_cap_rspan(&z, &p);
+		CHECK(p[1] == 0x22, "capture with monitor bytes");
+		zdsp_monitor(&z, 0, 0, 0);
+		zdsp_cap_flush(&z);
+		z.cap_on = 0;
+		CHECK(!z.mon_on, "monitor off");
+		for (k = 0; k < 20; k++) {
+			sim_step(100000);
+			zdsp_service(&z);
+		}
+		CHECK(zdsp_out_pending(&z) == 0, "plays out after the monitor");
+		printf("line-in: %u bytes in, %u monitor drops, %u underruns\n",
+		       z.st.in_bytes, z.st.mon_drops, z.st.mon_underruns);
+	}
+
 	/* --- port check fails when nothing answers --- */
 	{
 		struct zdsp z2;

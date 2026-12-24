@@ -4,6 +4,7 @@
 
 #include "sendspin/client.h"
 #include "sendspin/player_role.h"
+#include "sendspin/source_role.h"
 #include "zp100_state_store.h"
 
 #include <atomic>
@@ -13,7 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
 #include <fcntl.h>
+#include <memory>
+#include <poll.h>
 #include <optional>
 #include <span>
 #include <string>
@@ -320,6 +324,112 @@ struct Zp100PlayerListener : PlayerRoleListener {
     }
 };
 
+// ---------- line-in source ----------
+// zp100_dsp.h: ZP100_DSP_GET_CAPTURED (bytes captured, not yet read) and ZP100_DSP_CAPTURE
+// (start/stop capture on this file; read() then returns 44.1 kHz stereo s16 line-in).
+constexpr unsigned long kDspGetCaptured = _IOR('Z', 12, int32_t);
+constexpr unsigned long kDspCapture = _IOW('Z', 13, int32_t);
+constexpr int kLineBytesPerSec = 44100 * 4;
+
+// True when the DSP driver has line-in capture (older drivers answer ENOTTY).
+bool line_capture_supported(const std::string& dev) {
+    int fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    int32_t c = 0;
+    const bool ok = ::ioctl(fd, kDspGetCaptured, &c) == 0;
+    ::close(fd);
+    return ok;
+}
+
+// Reads the line-in from the DSP driver on its own thread while the server has the input
+// stream open, and hands it to the source role stamped with the time of its first sample.
+// zp100d is told (capture_active) so standby does not stop the DSP under the capture.
+struct LineCapture {
+    std::string dev;
+    SourceRole& source;
+    std::thread thread;
+    std::atomic<bool> run{false};
+    std::atomic<bool> enabled{false};  // the speaker's Line In switch (zp100d input=linein)
+    std::atomic<uint64_t> bytes{0};
+    std::atomic<uint64_t> refused{0};
+
+    LineCapture(std::string d, SourceRole& s) : dev(std::move(d)), source(s) {}
+    ~LineCapture() { stop(); }
+
+    void start() {
+        if (run.exchange(true)) return;
+        (void)zp100d_ctl("capture_active 1");
+        thread = std::thread([this] { loop(); });
+        std::fprintf(stderr, "zp100-sendspin: line-in source streaming\n");
+    }
+
+    void stop() {
+        if (!run.exchange(false)) return;
+        if (thread.joinable()) thread.join();
+        (void)zp100d_ctl("capture_active 0");
+        std::fprintf(stderr, "zp100-sendspin: line-in source stopped (bytes=%llu refused=%llu)\n",
+                     static_cast<unsigned long long>(bytes.load()),
+                     static_cast<unsigned long long>(refused.load()));
+    }
+
+    void loop() {
+        // 20 ms reads, the chunk size the role sends.
+        alignas(4) uint8_t buf[kLineBytesPerSec / 50];
+        int fd = -1;
+        while (run.load()) {
+            if (!enabled.load()) {
+                // Line In switched off: send nothing and stop capturing.
+                if (fd >= 0) {
+                    ::close(fd);
+                    fd = -1;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+            if (fd < 0) {
+                fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                const int32_t on = 1;
+                if (fd >= 0 && ::ioctl(fd, kDspCapture, &on) != 0) {
+                    ::close(fd);
+                    fd = -1;
+                }
+                if (fd < 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    continue;
+                }
+            }
+            pollfd p{fd, POLLIN, 0};
+            if (::poll(&p, 1, 100) <= 0) continue;
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+            if (n <= 0) {
+                // EIO: the DSP stopped (amp standby or a reboot); reopen once it is back.
+                ::close(fd);
+                fd = -1;
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                continue;
+            }
+            int32_t backlog = 0;
+            (void)::ioctl(fd, kDspGetCaptured, &backlog);
+            const int64_t first_us =
+                monotonic_us() -
+                (static_cast<int64_t>(n) + backlog) * 1000000 / kLineBytesPerSec;
+            if (source.write_audio(buf, static_cast<size_t>(n), first_us))
+                bytes += static_cast<uint64_t>(n);
+            else
+                refused++;
+        }
+        if (fd >= 0) ::close(fd);
+    }
+};
+
+struct Zp100SourceListener : SourceRoleListener {
+    LineCapture& capture;
+    explicit Zp100SourceListener(LineCapture& c) : capture(c) {}
+    void on_streaming_started() override { capture.start(); }
+    void on_streaming_stopped() override { capture.stop(); }
+};
+
 struct Zp100ClientListener : SendspinClientListener {
     void on_time_sync_updated(float err) override {
         std::fprintf(stderr, "zp100-sendspin: time_sync_err=%.1fus\n", err);
@@ -376,6 +486,7 @@ void print_usage(const char* prog) {
                  "  -o PATH   PCM audio sink path (file/FIFO/device, or 'null'; default: null)\n"
                  "  -a        Allow unpaired access\n"
                  "  -P        Allow pairing: show a six-digit code per attempt on the dashboard\n"
+                 "  -N        No line-in source (by default the line-in is offered to the server)\n"
                  "  -t SECS   Auto-exit after SECS seconds (0 = run until SIGINT/SIGTERM)\n"
                  "  -v        Verbose logging\n"
                  "  -h        Show this help\n",
@@ -394,11 +505,12 @@ int main(int argc, char** argv) {
     uint16_t port = 8927;
     bool unpaired = false;
     bool pairing = false;
+    bool line_source = true;
     int run_secs = 0;
     LogLevel log_level = LogLevel::INFO;
 
     int opt;
-    while ((opt = getopt(argc, argv, "n:p:u:o:aPt:vh")) != -1) {
+    while ((opt = getopt(argc, argv, "n:p:u:o:aPNt:vh")) != -1) {
         switch (opt) {
             case 'n': name = optarg; break;
             case 'p': port = static_cast<uint16_t>(std::strtoul(optarg, nullptr, 10)); break;
@@ -406,6 +518,7 @@ int main(int argc, char** argv) {
             case 'o': sink_path = optarg; break;
             case 'a': unpaired = true; break;
             case 'P': pairing = true; break;
+            case 'N': line_source = false; break;
             case 't': run_secs = std::atoi(optarg); break;
             case 'v': log_level = LogLevel::VERBOSE; break;
             case 'h': print_usage(argv[0]); return 0;
@@ -471,6 +584,25 @@ int main(int argc, char** argv) {
     player.set_volume_adjustable(true);
     player.set_mute_adjustable(true);
 
+    // Line-in as a SendSpin source: Music Assistant lists it as a live input that any player
+    // or group can play. Only with the DSP driver's capture; -N turns it off.
+    std::unique_ptr<LineCapture> capture;
+    std::unique_ptr<Zp100SourceListener> slistener;
+    SourceRole* source = nullptr;
+    if (sink_is_device && line_source && line_capture_supported(sink_path)) {
+        SourceRoleConfig scfg;
+        scfg.sample_rate = 44100;
+        scfg.channels = 2;
+        scfg.bit_depth = 16;
+        scfg.codec = SendspinCodecFormat::FLAC;
+        scfg.chunk_duration_ms = 20;
+        scfg.line_sense = true;
+        source = &client.add_source(std::move(scfg));
+        capture = std::make_unique<LineCapture>(sink_path, *source);
+        slistener = std::make_unique<Zp100SourceListener>(*capture);
+        source->set_listener(slistener.get());
+    }
+
     Zp100PlayerListener plistener(sink, player);
     Zp100ClientListener clistener;
     AlwaysReadyNetwork net;
@@ -486,8 +618,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::fprintf(stderr, "zp100-sendspin: listening port=%u name=\"%s\" sink=%s unpaired=%d pairing=%d%s\n",
-                 port, name.c_str(), sink_path.c_str(), unpaired ? 1 : 0, pairing ? 1 : 0, "");
+    std::fprintf(stderr, "zp100-sendspin: listening port=%u name=\"%s\" sink=%s unpaired=%d pairing=%d line_source=%d\n",
+                 port, name.c_str(), sink_path.c_str(), unpaired ? 1 : 0, pairing ? 1 : 0,
+                 source != nullptr ? 1 : 0);
     std::fprintf(stderr, "zp100-sendspin: client_id=%s\n", client.client_id().c_str());
     if (auto tok = client.client_pairing_token(); tok.has_value()) {
         std::fprintf(stderr, "zp100-sendspin: pairing_token=%.*s\n",
@@ -524,8 +657,25 @@ int main(int argc, char** argv) {
             }
         }
     };
-    auto sync_speaker_level = [&player]() {
-        const auto level = parse_speaker_level(zp100d_ctl("status"));
+    // Line-in plugged in or not, from the same status poll, for the server's input list.
+    int line_signal = -1;
+    auto sync_speaker_level = [&player, &source, &capture, &line_signal]() {
+        const std::string st = zp100d_ctl("status");
+        if (source != nullptr && st.find("\"ok\":true") != std::string::npos) {
+            // Offered only while the Line In switch is on and something is plugged in.
+            const bool on = st.find("\"input\":\"linein\"") != std::string::npos;
+            capture->enabled = on;
+            // A restarted zp100d forgets the capture: tell it again, or standby would stop
+            // the DSP under the stream.
+            if (capture->run.load() && st.find("\"capture_active\":false") != std::string::npos)
+                (void)zp100d_ctl("capture_active 1");
+            const int sig = on && st.find("\"linein_connected\":true") != std::string::npos ? 1 : 0;
+            if (sig != line_signal) {
+                source->set_signal(sig ? SourceSignal::PRESENT : SourceSignal::ABSENT);
+                line_signal = sig;
+            }
+        }
+        const auto level = parse_speaker_level(st);
         if (!level) return;
         if (level->volume != player.get_volume()) player.update_volume(level->volume);
         if (level->muted != player.get_muted()) player.update_muted(level->muted);
@@ -551,6 +701,7 @@ int main(int argc, char** argv) {
     }
 
     client.stop();
+    if (capture) capture->stop();
     sink.close_sink();
     write_playing_status(0);
     std::fprintf(stderr, "zp100-sendspin: stopped cleanly (pcm_bytes=%llu pcm_frames=%llu)\n",

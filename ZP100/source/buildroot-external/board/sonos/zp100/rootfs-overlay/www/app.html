@@ -73,7 +73,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <div class="row prow" data-k="cast"><span><b class="rank"></b>Chromecast <span id="castState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable Chromecast"><input id="castEnable" type="checkbox"><span></span></label></span></div>
       <div class="row prow" data-k="airplay"><span><b class="rank"></b>AirPlay <span id="airplayState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable AirPlay"><input id="airplayEnable" type="checkbox"><span></span></label></span></div>
       <div class="row prow" data-k="sonos"><span><b class="rank"></b>Sonos S1 <span id="sonosState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable Sonos S1"><input id="sonosEnable" type="checkbox"><span></span></label></span></div>
-      <div class="row prow" data-k="linein"><span><b class="rank"></b>Line In</span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button></span></div>
+      <div class="row prow" data-k="linein"><span><b class="rank"></b>Line In <span id="lineinState" class="badge">--</span></span><span class="pctl"><button class="sec pup" type="button" title="Higher priority">&#9650;</button><button class="sec pdn" type="button" title="Lower priority">&#9660;</button><label class="switch" title="Enable Line In: play it here when plugged in, and offer it to SendSpin servers"><input id="liEnable" type="checkbox"><span></span></label></span></div>
     </div>
     <div class="row"><span>SendSpin: allow unpaired servers</span><label class="switch" title="Let any SendSpin server on the network play"><input id="ssUnpaired" type="checkbox"><span></span></label></div>
     <div class="row"><span>SendSpin: allow pairing</span><label class="switch" title="Let a server pair: each attempt shows a new code here"><input id="ssPairing" type="checkbox"><span></span></label></div>
@@ -292,6 +292,10 @@ function renderAudio(a) {
   $("inputSel").value = a.input || (a.linein_passthrough ? "linein" : "sendspin");
   $("lineoutSel").value = a.lineout_mode || "variable";
   $("liJack").textContent = a.linein_connected ? "Plugged" : "Unplugged";
+  const liOn = (a.input || (a.linein_passthrough ? "linein" : "sendspin")) === "linein";
+  if (document.activeElement !== $("liEnable")) $("liEnable").checked = liOn;
+  $("lineinState").textContent = !liOn ? "Off" : (a.input_playing === "linein" ? "Playing" : (a.linein_connected ? "Ready" : "Unplugged"));
+  $("lineinState").className = "badge " + (liOn && a.input_playing === "linein" ? "ok" : "");
   const fault = a.fault || a.thermal || a.overload;
   const temp = a.amp_temp_c == null ? "--" : (a.amp_temp_c + "C");
   const faultKnown = a.m16_proto !== "rincon" || a.hw_fault != null;
@@ -1037,6 +1041,7 @@ $("ssForget").onclick = async () => {
   $("rxLog").textContent = r.ok ? "Paired servers forgotten." : ("Error: " + (r.error || "forget_failed"));
   refreshSendspin();
 };
+$("liEnable").onchange = () => setAudio("set_input", $("liEnable").checked ? "linein" : "sendspin");
 $("ssEnable").onchange = async () => {
   const enable = $("ssEnable").checked;
   $("rxLog").textContent = enable ? "Enabling SendSpin..." : "Disabling SendSpin...";
