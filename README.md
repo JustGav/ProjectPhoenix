@@ -16,7 +16,7 @@ This repository holds the built firmware, the apps, the ESP32 probe firmware and
 
 **Have an Android TV box?** [SendSpin TV Source](AndroidTV/README.md) sends its sound to SendSpin speakers, including the ZP100.
 
-**Have Home Assistant?** [Penny](HomeAssistant/penny/README.md) is an assistant you chat with, which controls your home and can play Music Assistant on your speakers. Add this repository to Home Assistant's app store to install it.
+**Have Home Assistant?** [Penny](HomeAssistant/penny/README.md) is an assistant you chat with, which controls your home and can play Music Assistant on your speakers. Add this repository to Home Assistant's app store to install it. You can also talk to her from a [Windows PC](HomeAssistant/penny-listener/README.md) or an [Android phone](HomeAssistant/penny-android/README.md).
 
 ![Project Phoenix dashboard](docs/images/dashboard-overview.png)
 
@@ -60,6 +60,8 @@ AndroidTV/    SendSpin TV Source, an Android TV app that sends a TV box's sound 
               SendSpin speakers: the APK and its instructions
 HomeAssistant/
   penny/      Penny, a Home Assistant app: a chat assistant that controls your home
+  penny-listener/  Hey Penny, a Windows program to talk to her by voice
+  penny-android/   her Android app: the APK and its instructions
 repository.yaml  lets Home Assistant's app store read this repository
 docs/images/  wiring diagrams and dashboard screenshots used in this README
 ```

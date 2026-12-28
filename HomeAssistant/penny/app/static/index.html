@@ -48,7 +48,14 @@
   <section id="voice" hidden>
     <div class="head"><div><h2>Voice</h2><p class="soft" id="speaker"></p></div><button id="hear">Hear the voice</button></div>
   </section>
-  <section id="heard" hidden><h2>Listeners</h2><p class="soft">These PCs can talk to the assistant by voice, as the person shown.</p><ul id="listeners"></ul></section>
+  <section>
+    <h2>Listeners</h2><p class="soft">PCs with the Hey Penny program can talk to the assistant by voice, as the person shown.</p>
+    <ul id="listeners"></ul>
+    <details><summary>Pair a PC</summary>
+      <p class="soft">On the PC, right-click the picture beside the clock and choose “Copy pairing code”. Whoever speaks to that PC is treated as the person you choose here. People appear once they have chatted.</p>
+      <form id="pair"><input id="pc" maxlength="60" aria-label="Name for the PC" placeholder="Office PC" required><input id="code" pattern="\s*[0-9a-f]{64}\s*" title="The code of 64 letters and digits from the PC" autocomplete="off" aria-label="Pairing code" placeholder="Pairing code" required><select id="speaks" aria-label="Who speaks to it" required></select><button>Pair</button></form>
+    </details>
+  </section>
   <section><h2>Cost this month</h2><p id="cost"></p><p class="soft" id="models"></p></section>
 </main>
 <script>
@@ -83,7 +90,9 @@ function show(s) {
   st.className = s.has_key ? (s.ready ? 'good' : 'soft') : 'bad';
   if (s.chat_port) { $('chat').hidden = false; $('chat').href = `http://${location.hostname}:${s.chat_port}`; }
 
-  $('heard').hidden = !s.listeners.length;
+  const who = $('speaks').value;
+  $('speaks').replaceChildren(...Object.entries(s.people).map(([id, name]) => { const o = el('option', name); o.value = id; return o; }));
+  if (who in s.people) $('speaks').value = who;
   $('listeners').replaceChildren(...s.listeners.map(l => {
     const li = el('li', null, 'row'), side = el('div', null, 'side');
     li.append(el('span', [l.name, s.people[l.owner], l.seen ? `last used ${when(l.seen)}` : 'not used yet'].filter(Boolean).join(' · ')));
@@ -152,6 +161,7 @@ async function load() {
   if (then !== lastGaps) { lastGaps = then; showGaps(g); }
 }
 $('add').onsubmit = e => { e.preventDefault(); act(e.submitter, async () => { await call('api/memories', 'POST', { text: $('fact').value, owner: $('for').value }); $('fact').value = ''; }); };
+$('pair').onsubmit = e => { e.preventDefault(); act(e.submitter, async () => { await call('api/listeners', 'POST', { name: $('pc').value, fingerprint: $('code').value.trim(), owner: $('speaks').value }); $('pair').reset(); $('pair').parentElement.open = false; }); };
 $('hear').onclick = () => act($('hear'), async () => {
   const r = await fetch('api/voice', { method: 'POST' });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The voice could not be played');

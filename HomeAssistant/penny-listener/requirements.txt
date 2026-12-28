@@ -1,0 +1,7 @@
+cffi==2.1.1
+numpy==2.5.5
+pillow==13.0.0
+pystray==0.19.5
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+sounddevice==0.5.6

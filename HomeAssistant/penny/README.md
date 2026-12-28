@@ -9,6 +9,9 @@ It joins together [OpenJarvis](https://github.com/open-jarvis/OpenJarvis),
 [ha-mcp](https://github.com/homeassistant-ai/ha-mcp). The language models run at
 [OpenRouter](https://openrouter.ai), which charges for them.
 
+**Talk to her as well:** [Hey Penny](../penny-listener/README.md) listens on a Windows PC, and the
+[Android app](../penny-android/README.md) does so on a phone. Both need this app.
+
 ## What you need
 
 - Home Assistant OS or Supervised, as other installs have no apps. Tested on 2026.12.

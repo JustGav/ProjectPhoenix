@@ -202,6 +202,20 @@ uses this assistant.
 - It asks before it deletes a playlist, and first saves a copy in the folder `removed-playlists` of
   this app's configuration folder. Music Assistant can import that file again.
 
+## Talking to it from a PC
+
+The [Hey Penny](https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/penny-listener)
+program for Windows waits for "Hey Penny" and then talks to the assistant on port 3211. It works out
+what you say on the PC itself, and only sends the words.
+
+Pair each PC on the app's page in the sidebar, under **Listeners**. It belongs to one person, and
+whoever speaks to it is treated as that person. You can remove it there too.
+
+## Talking to it from a phone
+
+The [Penny app for Android](https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/penny-android)
+signs in with your chat account and talks by voice only.
+
 ## Good to know
 
 - Set everything on the Configuration tab. Apart from the speech model and voice, changes in

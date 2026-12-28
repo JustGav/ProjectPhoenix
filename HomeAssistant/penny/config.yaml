@@ -1,5 +1,5 @@
 name: Penny
-version: "0.20.8"
+version: "0.20.9"
 slug: openjarvis
 description: A home assistant you chat with, which remembers, learns from practice and controls Home Assistant
 url: https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/penny

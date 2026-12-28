@@ -1,0 +1,13 @@
+Install.cmd fetches these from their own sources. None of them is in this folder.
+
+Parakeet TDT 0.6B v2, by NVIDIA       CC-BY-4.0     https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+  (converted to int8 ONNX by the sherpa-onnx project)
+Silero VAD                            MIT           https://github.com/snakers4/silero-vad
+Zipformer wake word model             see source    https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models
+
+sherpa-onnx, sherpa-onnx-core         Apache-2.0    https://github.com/k2-fsa/sherpa-onnx
+NumPy                                 BSD-3-Clause and others
+Pillow                                MIT-CMU
+pystray                               LGPL-3.0
+python-sounddevice, with PortAudio    MIT
+cffi                                  MIT-0
