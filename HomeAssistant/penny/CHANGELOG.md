@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.0
+
+- Penny can speak first in her Android app, version 0.4.0 or later: about what you asked to be told, and
+  with the weather in the morning. Without the app, it goes through Home Assistant as before.
+
 ## 0.21.2
 
 - "What is new in Silo" covers films and series, unless you name one of them.

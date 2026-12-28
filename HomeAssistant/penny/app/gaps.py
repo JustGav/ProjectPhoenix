@@ -171,6 +171,7 @@ def abilities():
         (settings.weather(), "tell the weather and the forecast at home, and send it every morning"),
         (True, "tell how much power each plug and meter that measures it uses now"),
         (True, "tell which rooms are on which floor"),
+        (True, "speak first, in the Penny app on a person's phone, about something they asked to be told"),
         (settings.OPTIONS.get("phones"), "set alarm clocks that ring on a person's phone"),
         (True, "check what is still on when somebody goes out" + (", and turn the heating down while everybody is away" if settings.heating_mode() else "")),
     )

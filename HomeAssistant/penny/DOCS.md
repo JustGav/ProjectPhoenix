@@ -238,6 +238,12 @@ whoever speaks to it is treated as that person. You can remove it there too.
 The [Penny app for Android](https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/penny-android)
 signs in with your chat account and talks by voice only.
 
+The assistant can also speak first there. When it has something to tell you, the app shows a
+notification. Tap it, and it says what it has to say and listens to your reply. Turn on **Let Penny
+start conversations** in the app's settings, and press **Try it**. It works wherever the app can reach
+your home. When it does not answer within 20 seconds, your phone under **Phones** is told through Home
+Assistant instead.
+
 ## Good to know
 
 - Set everything on the Configuration tab. Apart from the speech model and voice, changes in

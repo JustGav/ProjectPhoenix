@@ -37,6 +37,10 @@ RUN uv venv -q --python /usr/local/bin/python3.12 /opt/jarvis \
 COPY app /opt/app
 # Open WebUI loads this empty file so that a page can be added to.
 COPY app/loader.js /app/build/static/loader.js
+# Phones with the Penny app wait here for what the assistant wants to say.
+COPY app/phone_route.py /app/backend/open_webui/penny_phones.py
+RUN printf '\n\nfrom open_webui import penny_phones\n\npenny_phones.add(app)\n' >> /app/backend/open_webui/main.py \
+    && python -m py_compile /app/backend/open_webui/main.py /app/backend/open_webui/penny_phones.py
 WORKDIR /opt/app
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT []

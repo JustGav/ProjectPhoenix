@@ -5,7 +5,7 @@ Assistant app. There is no chat to read: just a glowing mesh ball that listens a
 
 Needs Android 13 or later. Tested on one phone, a Pixel 10 Pro XL.
 
-**Version 0.3.1** · [`penny-voice.apk`](penny-voice.apk) · checksum in [`SHA256SUMS`](SHA256SUMS)
+**Version 0.4.0** · [`penny-voice.apk`](penny-voice.apk) · checksum in [`SHA256SUMS`](SHA256SUMS)
 
 ## What you need
 
@@ -51,6 +51,19 @@ Open them with the icon at the top right.
   account, as she keeps personal memories by account.
 
 **Save and test** tries both addresses and signs in. The password is encrypted on the phone.
+
+## Penny speaks first
+
+Turn on **Let Penny start conversations** in the settings, and allow notifications and running in the
+background. When she has something to tell you, such as the washing machine you asked about or the weather
+in the morning, a notification appears. Tap it: she says it, and listens to your reply. If the app is already
+open and quiet, she just speaks. **Try it** has her say hello after a few seconds.
+
+- Needs the Penny app for Home Assistant, version 0.22.0 or later.
+- Away from home it only works with an external address. Otherwise Home Assistant's own app is told, if it is
+  set up under **Phones** there.
+- The app keeps one connection open for this, and Android shows a small silent notification while it does. It
+  uses a key made for this phone, so your password is not sent for it.
 
 ## Good to know
 

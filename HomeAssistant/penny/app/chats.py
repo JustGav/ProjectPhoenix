@@ -7,6 +7,7 @@ import re
 import subprocess
 
 import homeassistant
+import phones
 import settings
 import store
 
@@ -33,7 +34,10 @@ def begin(owner, title, words):
 
 
 def announce(owner, words, chat):
-    """Tell their phone, which opens the chat. Returns whether there was a phone to tell."""
+    """Tell their phone. The Penny app talks about it by voice. Without that app, Home Assistant's
+    opens the chat. Returns whether there was a phone to tell."""
+    if phones.call(owner, words):
+        return True
     action = settings.phone(store.people().get(owner, ""))
     if not action:
         return False
