@@ -1,0 +1,127 @@
+configuration:
+  assistant_name:
+    name: Name
+    description: What the assistant is called.
+  personality:
+    name: Personality
+    description: How it talks and jokes. It never changes what it does. Leave empty for plain answers.
+  openrouter_api_key:
+    name: OpenRouter API key
+    description: From openrouter.ai/keys. Used for chat, learning and, unless you enter another below, embeddings.
+  chat_model:
+    name: Chat model
+    description: An OpenRouter model id that supports tools, for example anthropic/claude-haiku-5.5.
+  embedding_model:
+    name: Embedding model
+    description: Finds the right memories. After a change, every memory is embedded again by itself.
+  embedding_api_key:
+    name: API key for embeddings
+    description: Leave empty to use the key above.
+  learning_model:
+    name: Learning model
+    description: Improves the assistant's instructions during practice. Leave empty to use the chat model. A stronger model writes better skills.
+  task_model:
+    name: Chat title model
+    description: Writes chat titles and tags. Leave empty to use the chat model.
+  speech_model:
+    name: Speech model
+    description: Reads answers aloud in the chat. An OpenRouter speech model, for example elevenlabs/eleven-v4-turbo or the cheaper hexgrad/kokoro-82m. Leave empty to use the browser's own voice.
+  speech_voice:
+    name: Voice
+    description: A voice of the speech model, for example jessica or laura for ElevenLabs, and af_heart for Kokoro. If the model does not have it, the nearest one is used.
+  speech_style:
+    name: Speaking style
+    description: How to speak. Only some models follow it, such as google/gemini-3.8-flash-tts.
+  openrouter_url:
+    name: API address
+    description: Change it only for another service that works like OpenRouter.
+  starting_memories:
+    name: Starting memories
+    description: Facts for everyone to remember from the start, one full sentence each. Each is added once, so one you delete later stays deleted.
+  learning:
+    name: Practise every night
+    description: Goes over new requests without touching your home, and keeps what works better.
+  learning_time:
+    name: Practice time
+    description: For example 03:00.
+  learning_requests:
+    name: Requests per practice
+    description: The most requests to practise in one go.
+  learning_budget:
+    name: Daily learning budget (US dollars)
+    description: Practice stops when OpenRouter's charges for it reach this. Set 0 to stop all practice.
+  learning_daily_requests:
+    name: Daily learning requests
+    description: Practice stops after this many requests to OpenRouter in a day, counted from midnight UTC. Free models allow 50 a day in all, or 1000 once you have bought $10 of credits, and chat needs its share.
+  blocked_services:
+    name: Blocked actions
+    description: Home Assistant actions the assistant may never use, such as lock.unlock or cover.*. A star stands for anything. Scripts and automations it starts are not checked.
+  extra_home_assistant_tools:
+    name: Extra Home Assistant tools
+    description: More tools from Home Assistant's MCP server, by name. Blocked actions do not cover these, and some can change your setup.
+  tv_app:
+    name: TV app
+    description: The slug of the Xtream Tunnel app that casts TV channels. That app is not public yet, so leave this empty.
+  silo_url:
+    name: Silo address
+    description: Where your Silo media library is, for example http://192.168.1.10:8097. Leave empty if you do not use it.
+  silo_api_key:
+    name: Silo API key
+    description: Lets the assistant search Silo. Create it in the admin area of Silo under Sign-in & Security, API Keys, with only the scope catalog:read.
+  pc_name:
+    name: Main PC
+    description: The PC's device name in HASS.Agent, for playing YouTube there. Leave empty to leave this out.
+  pc_sensor:
+    name: Main PC sensor
+    description: An entity that is off when the PC is off, such as binary_sensor.main_pc. Leave empty if you have none.
+  tv_rooms:
+    name: TVs to carry on watching on
+    description: "One TV on each line, as its room, its Android TV remote player and then its Cast player, such as Bedroom: media_player.bedroom_tv, media_player.bedroom_tv_cast. The assistant can look back at what these TVs showed, and get a title from Silo ready on them. Leave empty to leave this out."
+  door_cameras:
+    name: Front door cameras
+    description: The cameras it looks through when someone asks who is at the door. It cannot look through any others. The pictures go to your chat model to be described. Leave empty to leave this out.
+  calendar:
+    name: Shared calendar
+    description: The home's calendar for shared events, such as calendar.home. Home Assistant must be able to write to it, as it can to a Local Calendar. Leave empty to leave calendars out.
+  cannot_do_list:
+    name: List of things it can't do
+    description: The to-do list where it notes what was asked for but is not possible yet, such as todo.penny_can_t_do. Leave empty to not keep one.
+  tasks:
+    name: Shared tasks
+    description: The to-do list for shared tasks, such as todo.shared_tasks. Leave empty to leave tasks out.
+  household:
+    name: Personal calendars and tasks
+    description: "One person on each line: the name of their chat account, their calendar and their to-do list, such as Sam: calendar.sam, todo.sam_tasks. Another name they go by can follow with or. Shared events are copied to these calendars. The assistant shows them only to that person."
+  motion_rooms:
+    name: Motion sensors
+    description: "One room on each line, with its motion sensors, such as Garage: binary_sensor.garage_motion. The assistant follows them to know where in the home there is movement. Leave out cameras that only report movement while they are armed."
+  phones:
+    name: Phones
+    description: "Where a chat that the assistant starts is announced. One person on each line: the name of their chat account and their phone's notify action, such as Sam: notify.mobile_app_sams_phone."
+  chat_address:
+    name: Address of the chat
+    description: Where a phone opens the chat page, such as http://homeassistant.local:3210.
+  music_speakers:
+    name: Music speakers
+    description: "One room on each line, as its name and its Music Assistant player, such as Kitchen: media_player.kitchen. Add via and a script's name if only that script can start music there. Leave empty to leave music out."
+  music_assistant_entry:
+    name: Music Assistant connection
+    description: The id of the Music Assistant integration's entry in Home Assistant, needed for searching.
+  music_assistant_url:
+    name: Music Assistant address
+    description: Where Music Assistant is, for its playlists. Leave empty to leave playlists out.
+  music_assistant_token:
+    name: Music Assistant access token
+    description: Lets the assistant create, change and delete playlists. Make a long-lived one in Music Assistant, in your own profile there. It lasts a year.
+  music_youtube:
+    name: YouTube Music provider
+    description: What Music Assistant calls your YouTube Music, at the start of its addresses. It changes if you add the provider again.
+  pc_sound:
+    name: Main PC's sound
+    description: The address in Music Assistant of the line-in that carries the PC's sound. Leave empty if there is none.
+  ha_mcp_url:
+    name: Other Home Assistant MCP address
+    description: Leave empty to use the MCP server inside this app.
+network:
+  3210/tcp: Chat (Open WebUI)
+  3211/tcp: Voice listeners on your PCs

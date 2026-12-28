@@ -16,6 +16,8 @@ This repository holds the built firmware, the apps, the ESP32 probe firmware and
 
 **Have an Android TV box?** [SendSpin TV Source](AndroidTV/README.md) sends its sound to SendSpin speakers, including the ZP100.
 
+**Have Home Assistant?** [Penny](HomeAssistant/penny/README.md) is an assistant you chat with, which controls your home and can play Music Assistant on your speakers. Add this repository to Home Assistant's app store to install it.
+
 ![Project Phoenix dashboard](docs/images/dashboard-overview.png)
 
 ---
@@ -56,6 +58,9 @@ ZP100/
               and configs, BusyBox config, package versions
 AndroidTV/    SendSpin TV Source, an Android TV app that sends a TV box's sound to
               SendSpin speakers: the APK and its instructions
+HomeAssistant/
+  penny/      Penny, a Home Assistant app: a chat assistant that controls your home
+repository.yaml  lets Home Assistant's app store read this repository
 docs/images/  wiring diagrams and dashboard screenshots used in this README
 ```
 
@@ -473,5 +478,7 @@ Upstream sources are available from [buildroot.org](https://buildroot.org/downlo
 The ESP32 probe firmware is built with ESP-IDF (Apache-2.0).
 
 The Android TV app's open-source libraries are listed in [`AndroidTV/LICENSES.txt`](AndroidTV/LICENSES.txt).
+
+The projects that the Home Assistant app is built from are listed in [`HomeAssistant/penny/LICENSES.txt`](HomeAssistant/penny/LICENSES.txt).
 
 The DSP program and tables belong to Sonos and are not distributed here (see [§11](#11-the-dsp-firmware)). No Sonos or Apple keys or certificates are included: Chromecast and AirPlay keys are generated on each speaker.

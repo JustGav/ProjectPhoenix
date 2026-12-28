@@ -1,0 +1,12 @@
+Penny is built on your own machine from the projects below. This folder holds only the build
+instructions and the code that joins them. Each project keeps its own licence.
+
+OpenJarvis          Apache-2.0           https://github.com/open-jarvis/OpenJarvis
+Harness2            Apache-2.0           https://github.com/google-research/harness2
+ha-mcp              MIT                  https://github.com/homeassistant-ai/ha-mcp
+Open WebUI          Open WebUI License   https://github.com/open-webui/open-webui
+uv                  Apache-2.0 or MIT    https://github.com/astral-sh/uv
+
+The build changes three small things in its copy of Open WebUI: the address it listens on, which
+speech settings it keeps, and an empty script file that it provides for additions. Its name and
+branding are left as they are, as its licence asks.

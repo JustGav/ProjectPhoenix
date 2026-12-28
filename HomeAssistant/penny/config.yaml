@@ -1,0 +1,130 @@
+name: Penny
+version: "0.20.8"
+slug: openjarvis
+description: A home assistant you chat with, which remembers, learns from practice and controls Home Assistant
+url: https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/penny
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:robot-happy-outline
+panel_title: Penny
+webui: http://[HOST]:[PORT:3210]
+ports:
+  3210/tcp: 3210
+  3211/tcp: 3211
+ports_description:
+  3210/tcp: Chat (Open WebUI)
+  3211/tcp: Voice listeners on your PCs
+hassio_api: true
+homeassistant_api: true
+timeout: 30
+watchdog: http://[HOST]:[PORT:3210]/health
+backup_exclude:
+  - "learning/work/*"
+  - "learning/practice/*"
+  - "webui/cache/*"
+map:
+  - type: addon_config
+    read_only: false
+options:
+  assistant_name: Penny
+  personality: >-
+    You are like Penny from The Big Bang Theory. Warm, sunny and a little sassy, with street smarts instead of book smarts. You tease people fondly, roll your eyes at anything needlessly technical, use dry sarcasm and exaggeration, and laugh at yourself. Call people sweetie now and then, not every time. Make up your own jokes to suit the moment, and never quote lines from the show.
+  openrouter_api_key: ""
+  chat_model: anthropic/claude-haiku-5.5
+  embedding_model: openai/text-embedding-3-small
+  embedding_api_key: ""
+  learning_model: ""
+  task_model: ""
+  speech_model: elevenlabs/eleven-v4-turbo
+  speech_voice: jessica
+  speech_style: A bright, warm young American woman from the Midwest. Playful and casual, with sassy, dry sarcasm and lively comic timing.
+  openrouter_url: https://openrouter.ai/api/v1
+  starting_memories: []
+  learning: true
+  learning_time: "03:00"
+  learning_requests: 3
+  learning_budget: 1.0
+  learning_daily_requests: 200
+  blocked_services:
+    - lock.unlock
+    - lock.open
+    - alarm_control_panel.alarm_disarm
+  extra_home_assistant_tools: []
+  tv_app: ""
+  silo_url: ""
+  silo_api_key: ""
+  pc_name: ""
+  pc_sensor: ""
+  music_speakers: []
+  music_assistant_entry: ""
+  music_youtube: ""
+  music_assistant_url: ""
+  music_assistant_token: ""
+  pc_sound: ""
+  tv_rooms: []
+  door_cameras: []
+  calendar: ""
+  tasks: ""
+  cannot_do_list: ""
+  household: []
+  motion_rooms: []
+  phones: []
+  chat_address: http://homeassistant.local:3210
+  ha_mcp_url: ""
+schema:
+  assistant_name: str
+  personality: str?
+  openrouter_api_key: password
+  chat_model: str
+  embedding_model: str
+  embedding_api_key: password?
+  learning_model: str?
+  task_model: str?
+  speech_model: str?
+  speech_voice: str?
+  speech_style: str?
+  openrouter_url: url
+  starting_memories:
+    - str
+  learning: bool
+  learning_time: match(^([01][0-9]|2[0-3]):[0-5][0-9]$)
+  learning_requests: int(1,20)
+  learning_budget: float(0,100)
+  learning_daily_requests: int(0,10000)
+  blocked_services:
+    - match(^[a-z0-9_*]+\.[a-z0-9_*]+$)
+  extra_home_assistant_tools:
+    - match(^ha_[a-z0-9_]+$)
+  tv_app: str?
+  silo_url: str?
+  silo_api_key: password?
+  pc_name: match(^[A-Za-z0-9_-]*$)?
+  pc_sensor: match(^([a-z_]+\.[a-z0-9_]+)?$)?
+  music_speakers:
+    - match(^[^:]+:\s*media_player\.[a-z0-9_]+(\s+via\s+[a-z0-9_]+)?$)
+  music_assistant_entry: str?
+  music_youtube: str?
+  music_assistant_url: str?
+  music_assistant_token: password?
+  pc_sound: str?
+  tv_rooms:
+    - match(^[^:]+:\s*media_player\.[a-z0-9_]+(\s*,\s*media_player\.[a-z0-9_]+)*$)
+  door_cameras:
+    - match(^camera\.[a-z0-9_]+$)
+  calendar: match(^(calendar\.[a-z0-9_]+)?$)?
+  tasks: match(^(todo\.[a-z0-9_]+)?$)?
+  cannot_do_list: match(^(todo\.[a-z0-9_]+)?$)?
+  household:
+    - match(^[^:]+:\s*calendar\.[a-z0-9_]+\s*,\s*todo\.[a-z0-9_]+$)
+  motion_rooms:
+    - match(^[^:]+:\s*binary_sensor\.[a-z0-9_]+(\s*,\s*binary_sensor\.[a-z0-9_]+)*$)
+  phones:
+    - match(^[^:]+:\s*notify\.[a-z0-9_]+$)
+  chat_address: url?
+  ha_mcp_url: password?

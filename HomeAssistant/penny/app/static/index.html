@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Assistant</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f6f7; --card:#fff; --text:#1a2124; --soft:#5b686e; --line:#d9e0e3; --main:#0a6c8f; --on:#fff; --bad:#a8321f; --good:#1d6b3f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12171a; --card:#1c2327; --text:#e6ecee; --soft:#9dabb1; --line:#323c41; --main:#6cc4e4; --on:#0c2430; --bad:#ff9d8a; --good:#83d6a4; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:20px 16px 48px; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; margin-bottom:16px; }
+  h1 { font-size:1.5rem; margin:0; } h2 { font-size:1.1rem; margin:0 0 4px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  p { margin:4px 0; } .soft { color:var(--soft); font-size:.9rem; } .bad { color:var(--bad); } .good { color:var(--good); }
+  ul { list-style:none; margin:8px 0 0; padding:0; } li { border-top:1px solid var(--line); padding:10px 0; overflow-wrap:anywhere; }
+  li.row { display:flex; gap:12px; justify-content:space-between; align-items:start; }
+  button, a.button { font:inherit; border-radius:8px; padding:8px 14px; border:1px solid var(--main); color:var(--main); background:none; cursor:pointer; text-decoration:none; white-space:nowrap; }
+  .fill { background:var(--main) !important; color:var(--on) !important; } button:disabled { opacity:.55; cursor:default; }
+  :focus-visible { outline:3px solid var(--main); outline-offset:2px; }
+  form { display:flex; gap:8px; margin-top:12px; } select { font:inherit; padding:7px 8px; border-radius:8px; border:1px solid var(--soft); background:var(--bg); color:var(--text); max-width:11rem; }
+  .side { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; } form { flex-wrap:wrap; } input { flex:1 1 14rem; min-width:0; font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--soft); background:var(--bg); color:var(--text); }
+  details { margin-top:4px; } summary { cursor:pointer; color:var(--soft); font-size:.9rem; } code, pre { font:.82rem/1.45 ui-monospace,monospace; overflow-wrap:anywhere; white-space:pre-wrap; margin:4px 0; }
+  .head { display:flex; gap:12px; justify-content:space-between; align-items:start; flex-wrap:wrap; }
+</style>
+<main>
+  <header>
+    <div><h1 id="name">Assistant</h1><p id="status" role="status" class="soft">Loading…</p></div>
+    <a class="button fill" id="chat" target="_blank" rel="noopener" hidden>Open chat</a>
+  </header>
+  <p id="error" role="alert" class="bad"></p>
+  <section>
+    <h2>Memories</h2>
+    <p class="soft">Facts used in chats. Those for everyone are used for anybody, the others only when that person asks. People appear here once they have chatted.</p>
+    <form id="add"><input id="fact" maxlength="1000" aria-label="New fact" placeholder="The bedroom fan is plugged in to the desk socket" required><select id="for" aria-label="Who the new fact is for"></select><button>Add</button></form>
+    <ul id="memories"></ul>
+  </section>
+  <section>
+    <div class="head"><div><h2>Learning</h2><p class="soft" id="learning"></p></div><button id="practise">Practise now</button></div>
+    <ul id="versions"></ul>
+  </section>
+  <section id="gaps" hidden>
+    <div class="head"><div><h2>Things I can’t do yet</h2><p class="soft" id="gapwords"></p></div><button id="lookback" hidden>Look through older answers</button></div>
+    <ul id="gaplist"></ul>
+    <details id="gapsdone" hidden><summary></summary><ul></ul></details>
+  </section>
+  <section><h2>Recent requests</h2><ul id="runs"></ul><button id="older" type="button" hidden>Show older</button></section>
+  <section id="voice" hidden>
+    <div class="head"><div><h2>Voice</h2><p class="soft" id="speaker"></p></div><button id="hear">Hear the voice</button></div>
+  </section>
+  <section id="heard" hidden><h2>Listeners</h2><p class="soft">These PCs can talk to the assistant by voice, as the person shown.</p><ul id="listeners"></ul></section>
+  <section><h2>Cost this month</h2><p id="cost"></p><p class="soft" id="models"></p></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const when = at => new Date(at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const outcomes = { better: 'Practised: improved', fine: 'Practised: already good', kept: 'Practised: no change kept', failed: 'Practice failed' };
+let last = '';
+
+async function call(path, method = 'GET', body) {
+  const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.text()).slice(0, 300) || 'That did not work');
+  return r.json();
+}
+async function act(button, work) {
+  $('error').textContent = ''; if (button) button.disabled = true;
+  try { await work(); last = ''; await load(); } catch (e) { $('error').textContent = e.message; }
+  finally { if (button) button.disabled = false; }
+}
+function button(label, about, work) {
+  const b = el('button', label); b.setAttribute('aria-label', about); b.onclick = () => act(b, work); return b;
+}
+function choose(select, people, owner) {
+  const all = { '': 'Everyone', ...people }; if (!(owner in all)) all[owner] = 'Someone who left';
+  select.replaceChildren(...Object.entries(all).map(([id, name]) => { const o = el('option', name); o.value = id; return o; })); select.value = owner; return select;
+}
+function show(s) {
+  choose($('for'), s.people, $('for').value in s.people ? $('for').value : '');
+  $('name').textContent = document.title = s.name;
+  const st = $('status');
+  st.textContent = !s.has_key ? 'Add your OpenRouter API key on the app’s Configuration tab, then restart the app.' : s.ready ? 'Ready' : 'Starting…';
+  st.className = s.has_key ? (s.ready ? 'good' : 'soft') : 'bad';
+  if (s.chat_port) { $('chat').hidden = false; $('chat').href = `http://${location.hostname}:${s.chat_port}`; }
+
+  $('heard').hidden = !s.listeners.length;
+  $('listeners').replaceChildren(...s.listeners.map(l => {
+    const li = el('li', null, 'row'), side = el('div', null, 'side');
+    li.append(el('span', [l.name, s.people[l.owner], l.seen ? `last used ${when(l.seen)}` : 'not used yet'].filter(Boolean).join(' · ')));
+    side.append(button('Remove', `Remove: ${l.name}`, () => call(`api/listeners/${l.id}`, 'DELETE'))); li.append(side); return li;
+  }));
+  $('memories').replaceChildren(...(s.memories.length ? s.memories.map(m => {
+    const li = el('li', null, 'row'); const who = choose(el('select'), s.people, m.owner), side = el('div', null, 'side'); who.setAttribute('aria-label', `Who this is for: ${m.text}`);
+    who.onchange = () => act(who, () => call(`api/memories/${m.id}`, 'PUT', { owner: who.value }));
+    side.append(who, button('Forget', `Forget: ${m.text}`, () => call(`api/memories/${m.id}`, 'DELETE'))); li.append(el('span', m.text), side); return li;
+  }) : [el('li', 'Nothing yet.', 'soft')]));
+
+  $('learning').textContent = s.practising ? 'Practising now. Nothing in your home is touched.' : (s.learning ? `Practises every night at ${s.learning_time}` : 'Practises only when you ask') + `, without touching your home. Requests used today: ${s.learning_requests_today} of ${s.learning_daily_requests}.`;
+  $('practise').disabled = s.practising || !s.has_key;
+  $('versions').replaceChildren(...s.versions.map(v => {
+    const li = el('li'), top = el('div', null, 'head'), words = el('div');
+    words.append(el('strong', `Version ${v.number}` + (v.number === s.version ? ' (in use)' : '')), el('p', v.lesson || 'No lesson noted'));
+    if (v.request) words.append(el('p', `From “${v.request}”, ${when(v.at)}`, 'soft'));
+    top.append(words); if (v.number !== s.version) top.append(button('Use this', `Use version ${v.number}`, () => call(`api/versions/${v.number}/use`, 'POST')));
+    const d = el('details'); d.append(el('summary', 'Show instructions'));
+    d.ontoggle = async () => { if (!d.open || d.children.length > 1) return; try { for (const [n, t] of Object.entries(await call(`api/versions/${v.number}`))) if (t.trim()) d.append(el('p', n, 'soft'), el('pre', t)); } catch (e) { $('error').textContent = e.message; } };
+    li.append(top, d); return li;
+  }));
+
+  const run = r => {
+    const li = el('li'); li.append(el('strong', r.request), el('p', r.reply));
+    li.append(el('p', [s.people[r.person], when(r.at), outcomes[r.outcome]].filter(Boolean).join(' · '), 'soft'));
+    if (r.detail) li.append(el('p', r.detail, 'soft'));
+    if (r.steps.length) { const d = el('details'); d.append(el('summary', `${r.steps.length} step${r.steps.length > 1 ? 's' : ''}`)); for (const x of r.steps) d.append(el('pre', `${x.ok ? '✓' : '✗'} ${x.tool} ${JSON.stringify(x.args)}${x.result ? '\n' + x.result : ''}`, x.ok ? '' : 'bad')); li.append(d); }
+    return li;
+  };
+  for (const r of s.runs) seen.set(r.id, r);
+  const all = [...seen.values()].sort((a, b) => b.id - a.id);
+  $('runs').replaceChildren(...(all.length ? all.map(run) : [el('li', 'Nothing asked yet.', 'soft')]));
+  $('older').hidden = s.runs.length < 30 || ended;
+  $('older').onclick = () => act($('older'), async () => {
+    const more = await call(`api/runs?before=${all.at(-1).id}`);
+    for (const r of more) seen.set(r.id, r); ended = more.length < 30; last = '';
+  });
+
+  const usd = n => '$' + n.toFixed(n < 1 ? 4 : 2);
+  $('cost').textContent = `Chat ${usd(s.cost.chat)} · Memory search ${usd(s.cost.embedding)} · Learning ${usd(s.cost.learning)} · Speech ${usd(s.cost.speech)}`;
+  $('voice').hidden = !s.speech; $('hear').disabled = !s.has_key;
+  if (s.speech) $('speaker').textContent = `${s.speech.voice}, from ${s.speech.model}`;
+  $('models').textContent = `Chat: ${s.chat_model}. Embeddings: ${s.embedding_model}. Learning: ${s.learning_model}. Chat titles and file search in the chat page are not counted here.`;
+}
+let lastGaps = '';
+function showGaps(g) {
+  $('gaps').hidden = !g.on; if (!g.on) return;
+  const row = (i, open) => {
+    const li = el('li', null, 'row'), words = el('div'); words.append(el('strong', i.what));
+    for (const n of i.notes.split('\n')) if (n) words.append(el('p', n, 'soft'));
+    li.append(words); if (open) li.append(button('Done', `Done: ${i.what}`, () => call('api/gaps/done', 'POST', { id: i.id }))); return li;
+  };
+  $('gapwords').textContent = g.error || (g.looking ? 'Looking through older answers now.' : 'What was asked for but is not possible, also as a to-do list in Home Assistant. Tried again at night, and ticked off when it works.');
+  if (g.error) return;
+  $('lookback').hidden = !g.unseen; $('lookback').disabled = g.looking;
+  $('gaplist').replaceChildren(...(g.waiting.length ? g.waiting.map(i => row(i, true)) : [el('li', 'Nothing yet.', 'soft')]));
+  const d = $('gapsdone'); d.hidden = !g.done.length; d.firstElementChild.textContent = `${g.done.length} ticked off`; d.lastElementChild.replaceChildren(...g.done.map(i => row(i)));
+}
+$('lookback').onclick = () => act($('lookback'), () => call('api/gaps/look-back', 'POST'));
+const seen = new Map(); let ended = false;
+async function load() {
+  const s = await call('api/state'), now = JSON.stringify(s);
+  if (now !== last) { last = now; show(s); }
+  const g = await call('api/gaps'), then = JSON.stringify(g);
+  if (then !== lastGaps) { lastGaps = then; showGaps(g); }
+}
+$('add').onsubmit = e => { e.preventDefault(); act(e.submitter, async () => { await call('api/memories', 'POST', { text: $('fact').value, owner: $('for').value }); $('fact').value = ''; }); };
+$('hear').onclick = () => act($('hear'), async () => {
+  const r = await fetch('api/voice', { method: 'POST' });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The voice could not be played');
+  await new Audio(URL.createObjectURL(await r.blob())).play();
+});
+$('practise').onclick = () => act(null, () => call('api/practise', 'POST'));
+const again = async () => { try { if (!document.hidden && !document.querySelector('details[open]') && document.activeElement?.tagName !== 'SELECT') await load(); } catch { $('status').textContent = 'The app is not answering'; $('status').className = 'bad'; last = ''; } setTimeout(again, 5000); };
+again();
+</script>
+</html>
