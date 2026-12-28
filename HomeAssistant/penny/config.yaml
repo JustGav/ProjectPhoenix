@@ -1,5 +1,5 @@
 name: Penny
-version: "0.20.10"
+version: "0.21.2"
 slug: openjarvis
 description: A home assistant you chat with, which remembers, learns from practice and controls Home Assistant
 url: https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/penny
@@ -69,6 +69,11 @@ options:
   pc_sound: ""
   tv_rooms: []
   door_cameras: []
+  outside_cameras: []
+  weather: ""
+  people: []
+  heating_mode: ""
+  check_when_leaving: []
   calendar: ""
   tasks: ""
   cannot_do_list: ""
@@ -117,6 +122,14 @@ schema:
     - match(^[^:]+:\s*media_player\.[a-z0-9_]+(\s*,\s*media_player\.[a-z0-9_]+)*$)
   door_cameras:
     - match(^camera\.[a-z0-9_]+$)
+  outside_cameras:
+    - match(^[^:]+:\s*camera\.[a-z0-9_]+(\s*,\s*camera\.[a-z0-9_]+)*$)
+  weather: match(^(weather\.[a-z0-9_]+)?$)?
+  people:
+    - match(^[^:]+:\s*person\.[a-z0-9_]+$)
+  heating_mode: match(^(input_select\.[a-z0-9_]+)?$)?
+  check_when_leaving:
+    - match(^[^:]+:\s*[a-z_]+\.[a-z0-9_]+(\s*,\s*[a-z_]+\.[a-z0-9_]+)*$)
   calendar: match(^(calendar\.[a-z0-9_]+)?$)?
   tasks: match(^(todo\.[a-z0-9_]+)?$)?
   cannot_do_list: match(^(todo\.[a-z0-9_]+)?$)?

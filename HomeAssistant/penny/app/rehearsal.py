@@ -15,19 +15,20 @@ from tools import HomeTool
 READS = {
     "ha_search", "ha_get_state", "ha_get_history", "recall", "load_skill", "tv_find_channel",
     "tv_guide",
-    "tv_players", "silo_search", "silo_browse", "silo_episodes",
+    "tv_players", "silo_search", "silo_browse", "silo_latest", "silo_episodes",
     "youtube_search", "watched_on_tv", "music_search", "music_now", "playlists_look",
-    "calendar_look", "tasks_look", "rooms_look", "alerts_look", "cannot_do_look",
+    "calendar_look", "tasks_look", "rooms_look", "alerts_look", "weather_look", "power_look", "alarms_look", "cannot_do_look",
 }
 HOME_ACTIONS = {"ha_call_service", "tv_play", "tv_stop", "pc_play_youtube", "music_play",
                 "music_stop", "pc_sound_in_room", "line_up_on_tv", "pc_power",
                 "calendar_add", "calendar_change", "calendar_remove",
                 "task_add", "task_change", "task_remove",
-                "alert_add", "alert_remove",
+                "alert_add", "alert_remove", "alarm_set", "alarm_remove", "morning_weather",
+                "leaving_home", "home_again",
                 "playlist_create", "playlist_add", "playlist_remove_songs", "playlist_change",
                 "playlist_delete"}
 ACTIONS = HOME_ACTIONS | {
-    "remember", "forget", "look_at_front_door", "cannot_do_add", "cannot_do_done",
+    "remember", "forget", "look_at_front_door", "look_outside", "cannot_do_add", "cannot_do_done",
 }
 AFTER = {
     "turn_on": "on", "turn_off": "off", "open_cover": "open", "close_cover": "closed",
@@ -72,11 +73,11 @@ def signature(step):
         return json.dumps([step["tool"], args.get("action")])
     if step["tool"] in (
         "calendar_add", "calendar_change", "calendar_remove", "task_add", "task_change", "task_remove",
-        "alert_add", "alert_remove",
+        "alert_add", "alert_remove", "alarm_set", "alarm_remove", "morning_weather", "leaving_home", "home_again",
     ):
         # The words of a title may differ, but not when it is
         same = ("id", "day", "time", "in_minutes", "repeat", "every_time", "whose", "done", "room", "movement",
-                "minutes", "entity_id", "state", "above", "below", "from_time", "until_time")
+                "minutes", "entity_id", "state", "above", "below", "from_time", "until_time", "days", "stop", "hours", "back_at", "nobody_left")
         return json.dumps([step["tool"], *(str(args.get(k) or "").lower() for k in same)])
     if step["tool"] == "pc_play_youtube":
         return json.dumps([step["tool"], str(args.get("link", ""))[-11:]])
@@ -260,6 +261,8 @@ class Rehearsed(HomeTool):
     calendar_add = calendar_change = calendar_remove = _planned
     task_add = task_change = task_remove = _planned
     alert_add = alert_remove = _planned
+    alarm_set = alarm_remove = morning_weather = _planned
+    leaving_home = home_again = _planned
 
     def tv_stop(self, player):
         self.home.act(player, "idle")
@@ -277,6 +280,9 @@ class Rehearsed(HomeTool):
     def look_at_front_door(self, question=""):
         # Practice must not wake the cameras, or send pictures of visitors anywhere
         return True, json.dumps({"pictures_shown": ["Front door"], "seen": "Nobody is there."})
+
+    def look_outside(self, place, question=""):
+        return True, json.dumps({"pictures_shown": [place], "seen": "Nobody is there. A car is parked."})
 
     def cannot_do_add(self, what, missing=""):
         return True, json.dumps({"on_the_list": what, "was_already_on_it": True})

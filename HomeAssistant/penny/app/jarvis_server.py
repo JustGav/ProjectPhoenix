@@ -86,6 +86,9 @@ def main():
     import alert_tools  # noqa: F401
     import gaps  # noqa: F401
     import rooms  # noqa: F401
+    import weather  # noqa: F401
+    import routines  # noqa: F401
+    import leaving  # noqa: F401
     import home_agent  # noqa: F401
     import memory_backend
     import openrouter

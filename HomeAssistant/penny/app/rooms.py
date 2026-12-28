@@ -67,6 +67,22 @@ def line():
     ) + ". " + MEANING
 
 
+FLOORS = "{% for f in floors() %}{{ floor_name(f) }}: {{ floor_areas(f) | map('area_name') | unique | join(', ') }}\n{% endfor %}"
+_floors = {"words": "", "until": 0.0}
+
+
+def floors():
+    """Which rooms are on each floor, as set up in Home Assistant."""
+    if time.monotonic() >= _floors["until"]:
+        try:
+            rows = [r.strip() for r in homeassistant.render(FLOORS).splitlines()]
+            _floors.update(words="; ".join(r for r in rows if r and not r.endswith(":")), until=time.monotonic() + 600)
+        except Exception:
+            _floors["until"] = time.monotonic() + 60
+    words = _floors["words"]
+    return f"The floors of the home and their rooms: {words}. The ground floor is downstairs." if words else ""
+
+
 def _plain(words):
     return re.findall(r"[a-z0-9]+", str(words).lower().replace("'", "").replace("\u2019", ""))
 

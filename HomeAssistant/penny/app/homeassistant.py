@@ -24,6 +24,23 @@ def state(entity_id):
     return answer.json()
 
 
+def states():
+    """Every entity with its state."""
+    answer = httpx.get(f"{settings.SUPERVISOR}/core/api/states", headers={"Authorization": f"Bearer {token()}"}, timeout=20)
+    answer.raise_for_status()
+    return answer.json()
+
+
+def render(template):
+    """What Home Assistant makes of a template."""
+    answer = httpx.post(
+        f"{settings.SUPERVISOR}/core/api/template", json={"template": template},
+        headers={"Authorization": f"Bearer {token()}"}, timeout=10,
+    )
+    answer.raise_for_status()
+    return answer.text
+
+
 def act(domain, service, data, timeout=10, answers=False):
     """Call a service. With `answers`, give back what it says."""
     answer = httpx.post(

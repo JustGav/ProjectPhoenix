@@ -72,6 +72,8 @@ async def silo_check(request):
     def look():
         silo = silo_server.Silo()
         try:
+            if request.query.get("latest"):
+                return silo.silo_latest(request.query.get("kind"))
             if genre := request.query.get("genre"):
                 return silo.silo_browse(genre, request.query.get("kind"))
             return silo.silo_search(request.query.get("q", ""))

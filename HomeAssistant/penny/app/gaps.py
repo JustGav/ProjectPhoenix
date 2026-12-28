@@ -162,10 +162,17 @@ def abilities():
         (settings.music_speakers() and settings.music_url(),
          "create, rename and delete playlists, and add and remove songs, also the one that is playing"),
         (settings.tv_app(), "put live TV channels on, and read the TV guide"),
-        (settings.silo_url(), "find films and series in the home's library and play them on a TV"),
+        (settings.silo_url(), "find films and series in the home's library, say what was added last, and play them on a TV"),
         (settings.tv_rooms(), "see what a TV showed, and carry on with it on another TV"),
         (settings.pc_name(), "search YouTube, play it on the PC, and turn the PC on and off"),
-        (settings.door_cameras(), "look who is at the front door"),
+        (settings.door_cameras(), "look who is at the front door, but not tell who somebody is"),
+        (settings.outside_cameras(), "look and say which people, cars and things are at: "
+         + ", ".join(settings.outside_cameras()) + ", but not tell who somebody is"),
+        (settings.weather(), "tell the weather and the forecast at home, and send it every morning"),
+        (True, "tell how much power each plug and meter that measures it uses now"),
+        (True, "tell which rooms are on which floor"),
+        (settings.OPTIONS.get("phones"), "set alarm clocks that ring on a person's phone"),
+        (True, "check what is still on when somebody goes out" + (", and turn the heating down while everybody is away" if settings.heating_mode() else "")),
     )
     return "\n".join(f"- {c}" for c in [*can, *(words for on, words in more if on)])
 

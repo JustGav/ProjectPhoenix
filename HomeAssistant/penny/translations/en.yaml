@@ -80,6 +80,21 @@ configuration:
   door_cameras:
     name: Front door cameras
     description: The cameras it looks through when someone asks who is at the door. It cannot look through any others. The pictures go to your chat model to be described. Leave empty to leave this out.
+  outside_cameras:
+    name: Other outside cameras
+    description: "One place on each line with its cameras, such as Driveway: camera.driveway. It looks through them only when someone asks about that place. The pictures go to your chat model to be described."
+  weather:
+    name: Weather
+    description: The weather entity with your home's forecast, such as weather.forecast_home. Leave empty to leave this out.
+  people:
+    name: People
+    description: "One person on each line with their person entity, such as Sam: person.sam. Used to see whether anybody stays at home when someone goes out."
+  heating_mode:
+    name: Heating mode
+    description: An input_select with the options Home and Away, whose automations set your heating. The assistant chooses Away when everybody is out for three hours or more. Leave empty to leave the heating alone.
+  check_when_leaving:
+    name: Check when leaving
+    description: "What to look at when someone goes out, besides lights, such as Oven: switch.oven. Whatever is on, open or running is named."
   calendar:
     name: Shared calendar
     description: The home's calendar for shared events, such as calendar.home. Home Assistant must be able to write to it, as it can to a Local Calendar. Leave empty to leave calendars out.

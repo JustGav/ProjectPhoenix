@@ -17,6 +17,7 @@ import harness
 import calendar_tools
 import clock
 import house_rules
+import must_look
 import music_route
 import gaps
 import pictures
@@ -58,6 +59,9 @@ GIVES_UP = re.compile(
     r"|\bno (?:tool|way)s? (?:to|for)\b|\bwhat (?:the|that|it|this)\b[^.!?\n]{0,30}\bcalled\b"
     r"|\b(?:doesn't|does not|didn't) (?:look|seem|appear)(?: like| that)? i can\b"
     r"|\bnot sure (?:which|what)\b|\bexact name\b", re.I,
+)
+STATES = re.compile(
+    r"\b(?:is|are|it's|they're)\b(?: \w+){0,2}? (?:on|off|open|closed|running|playing|locked|unlocked|idle|paused)\b(?! (?:the|my|your|a|to|it) )", re.I,
 )
 NOT_LOOKED = (
     "You have not looked anything up for this request. If your answer says how anything in the"
@@ -158,6 +162,8 @@ def instructions(place, live=False):
         parts.append(MANNER.replace("{personality}", settings.personality()))
     now = clock.now()
     parts.append(f"{who} It is now {now:%A %d %B %Y, %H:%M}. {_dates(now)}")
+    if floors := rooms.floors():
+        parts.append(floors)
     if live and (movement := rooms.line()):
         parts.append(movement)
     return "\n\n".join(parts)
@@ -220,6 +226,12 @@ def mended(tool, args):
     In a search, `registry_type` only looks names up, and needs ha-mcp's component. Models often add it to
     a search for the devices in a room, and then repeat the call that fails. A plain search finds them.
     """
+    if tool == "silo_latest" and isinstance(args, dict) and args.get("kind"):
+        # Models narrow this down by themselves, and then miss what is really the newest.
+        asked = str((calendar_tools.said.get(None) or {}).get("now", ""))
+        if not re.search(r"\b(?:films?|movies?|series|shows?|episodes?)\b", asked, re.I):
+            return {k: v for k, v in args.items() if k != "kind"}
+        return args
     if tool == "ha_call_service" and isinstance(args, dict) and (args.get("domain"), args.get("service")) == ("script", "turn_on"):
         # What a script is given goes under `variables`, which models leave out.
         data = args.get("data")
@@ -301,7 +313,7 @@ class HomeAgent(OrchestratorAgent):
             now = kwargs
             if kwargs.get("tools") and not has_looked(since):
                 now = {**kwargs, "tools": without_adding(kwargs["tools"])}
-            answer = super()._generate(messages, **now)
+            answer = self._made_to_look(messages, since, now) or super()._generate(messages, **now)
             answer = self._look_first(messages, since, answer, now)
             answer = self._keep_promise(messages, since, answer, kwargs)
             return self._really_listed(messages, since, answer, kwargs)
@@ -310,6 +322,24 @@ class HomeAgent(OrchestratorAgent):
         answer = super()._generate(last, **{**kwargs, "tool_choice": "none"})
         words = self._strip_think_tags(answer.get("content") or "").strip()
         return {**answer, "tool_calls": [], "content": words or UNFINISHED}
+
+    def _made_to_look(self, messages, since, kwargs):
+        """Have the model call the one tool that a request cannot do without, if it has not yet."""
+        said = calendar_tools.said.get(None) or {}
+        tool = must_look.needed(said.get("now", ""), said.get("before", ""))
+        offered = {(t.get("function") or {}).get("name") for t in kwargs.get("tools") or [] if isinstance(t, dict)}
+        if tool not in offered or any(c.name == tool for m in since for c in m.tool_calls or []):
+            return None
+        return self._forced(messages, kwargs, {"type": "function", "function": {"name": tool}})
+
+    def _forced(self, messages, kwargs, choice):
+        """What the model does when it has to call a tool. Nothing when it, or its provider, will not."""
+        try:
+            answer = super()._generate(messages, **{**kwargs, "tool_choice": choice})
+        except Exception as exc:
+            log.info("The model could not be made to use a tool: %s", type(exc).__name__)
+            return None
+        return answer if answer.get("tool_calls") else None
 
     def _look_first(self, messages, since, answer, kwargs):
         """Have the model look before it answers from nothing, or says that it cannot. Once each."""
@@ -328,10 +358,14 @@ class HomeAgent(OrchestratorAgent):
         if note in given:
             return answer
         given.add(note)
-        better = super()._generate([
+        again = [
             *messages, Message(role=Role.ASSISTANT, content=answer.get("content") or ""),
             Message(role=Role.SYSTEM, content=note),
-        ], **kwargs)
+        ]
+        better = super()._generate(again, **kwargs)
+        said = self._strip_think_tags(better.get("content") or "").replace("\u2019", "'")
+        if note is NOT_LOOKED and not better.get("tool_calls") and STATES.search(said):
+            better = self._forced(again, kwargs, "required") or better  # it still says how things are, from nothing
         return better if better.get("tool_calls") or (better.get("content") or "").strip() else answer
 
     def _keep_promise(self, messages, since, answer, kwargs):
@@ -347,7 +381,7 @@ class HomeAgent(OrchestratorAgent):
         saved = any(m.role == Role.TOOL and str(m.content).startswith("Remembered") for m in since)
         # What went in the calendar is noted there, and needs no memory as well
         saved = saved or any(
-            c.name in ("calendar_add", "task_add", "alert_add", "cannot_do_add") for m in since for c in m.tool_calls or []
+            c.name in ("calendar_add", "task_add", "alert_add", "alarm_set", "morning_weather", "cannot_do_add") for m in since for c in m.tool_calls or []
         )
         if "remember" not in offered or saved or not empty(answer):
             return answer

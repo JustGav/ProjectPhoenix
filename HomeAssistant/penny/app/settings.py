@@ -21,7 +21,7 @@ SUPERVISOR = os.environ.get("SUPERVISOR_URL", "http://supervisor")
 HOME_TOOLS = ("ha_search", "ha_get_state", "ha_get_history", "ha_call_service")
 OWN_TOOLS = ("remember", "recall", "forget", "load_skill", "wait_for_state")
 TV_TOOLS = ("tv_find_channel", "tv_guide", "tv_players", "tv_play", "tv_stop")
-SILO_TOOLS = ("silo_search", "silo_browse", "silo_episodes")
+SILO_TOOLS = ("silo_search", "silo_browse", "silo_latest", "silo_episodes")
 PLAYLIST_TOOLS = (
     "playlists_look", "playlist_create", "playlist_add", "playlist_remove_songs", "playlist_change",
     "playlist_delete",
@@ -35,6 +35,11 @@ TASK_TOOLS = ("tasks_look", "task_add", "task_change", "task_remove")
 CALENDAR_TOOLS = ("calendar_look", "calendar_add", "calendar_change", "calendar_remove")
 GAP_TOOLS = ("cannot_do_add", "cannot_do_look", "cannot_do_done")
 DOOR_TOOLS = ("look_at_front_door",)
+OUTSIDE_TOOLS = ("look_outside",)
+WEATHER_TOOLS = ("weather_look", "morning_weather")
+POWER_TOOLS = ("power_look",)
+ALARM_TOOLS = ("alarm_set", "alarms_look", "alarm_remove")
+LEAVING_TOOLS = ("leaving_home", "home_again")
 
 
 def _load():
@@ -182,6 +187,38 @@ def door_cameras():
     return [c for c in OPTIONS.get("door_cameras") or [] if str(c).startswith("camera.")]
 
 
+def _named(option, start):
+    """Lines of a name and entities, as pairs."""
+    for line in OPTIONS.get(option) or []:
+        name, _, rest = str(line).partition(":")
+        entities = [e.strip() for e in rest.split(",") if e.strip().startswith(start)]
+        if name.strip() and entities:
+            yield name.strip(), entities
+
+
+def outside_cameras():
+    """The cameras that show each place outside, by its name."""
+    return dict(_named("outside_cameras", "camera."))
+
+
+def weather():
+    return str(OPTIONS.get("weather") or "").strip()
+
+
+def heating_mode():
+    """The input_select with the options Home and Away, or nothing."""
+    return str(OPTIONS.get("heating_mode") or "").strip()
+
+
+def people():
+    """Who lives here, as pairs of a name and a person entity."""
+    return [(name, entities[0]) for name, entities in _named("people", "person.")]
+
+
+def check_when_leaving():
+    return [(name, e) for name, entities in _named("check_when_leaving", "") for e in entities]
+
+
 def _music():
     for line in OPTIONS.get("music_speakers") or []:
         room, _, rest = str(line).partition(":")
@@ -241,5 +278,7 @@ def all_tools():
         *(PLAYLIST_TOOLS if music_speakers() and music_url() else ()),
         *(DOOR_TOOLS if door_cameras() else ()), *(CALENDAR_TOOLS if calendar() else ()),
         *(TASK_TOOLS if shared_tasks() else ()), *(GAP_TOOLS if cannot_do_list() else ()),
-        *(ROOM_TOOLS if motion_rooms() else ()), *ALERT_TOOLS,
+        *(ROOM_TOOLS if motion_rooms() else ()), *ALERT_TOOLS, *POWER_TOOLS, *LEAVING_TOOLS,
+        *(OUTSIDE_TOOLS if outside_cameras() else ()), *(WEATHER_TOOLS if weather() else ()),
+        *(ALARM_TOOLS if OPTIONS.get("phones") else ()),
     ]

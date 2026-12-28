@@ -49,6 +49,12 @@ TOOLS = [
         ["genre"],
     ),
     _tool(
+        "silo_latest",
+        "The newest additions to Silo, the home's own library: what was added last, newest first."
+        " For what is new, or what came in lately.",
+        {"kind": {"type": "string", "enum": ["film", "series"], "description": "Leave it out for both"}},
+    ),
+    _tool(
         "silo_episodes",
         "List the episodes of one season of a series in Silo, with what each is about and a play_link"
         " for each. Give the episode's number when only one is wanted.",
@@ -187,6 +193,13 @@ class Silo:
                 seen=seen(i) or None,
                 rating=rating(i) or None,
             ) for i in best
+        ]}
+
+    def silo_latest(self, kind=None):
+        found = self.look("catalog", type=KINDS.get(kind, "video"), sort="-added_at", limit=MOST)
+        return {"newest_first": [
+            self.row(item, added=str(item.get("added_at") or "")[:10], genres=(item.get("genres") or [])[:3])
+            for item in found.get("items") or []
         ]}
 
     def silo_search(self, title):

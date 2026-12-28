@@ -10,6 +10,7 @@ from openjarvis.tools._stubs import BaseTool, ToolSpec
 import harness
 import homeassistant
 import pictures
+import settings
 from memory_backend import HomeMemory
 from person import asking
 
@@ -182,3 +183,28 @@ class LookAtFrontDoor(HomeTool):
 
     def run(self, question=""):
         return True, json.dumps(pictures.front_door(question), ensure_ascii=False)
+
+
+@ToolRegistry.register("look_outside")
+class LookOutside(HomeTool):
+    tool_id = name = "look_outside"
+    timeout = 100
+
+    @property
+    def about(self):
+        return (
+            "Look through the cameras outside now, at one of these places: "
+            f"{', '.join(settings.outside_cameras())}. For who or what is there, whether a car is home, or"
+            " to see it. It describes people, and cannot tell who they are. The pictures are added below"
+            " your answer by themselves, so never write a link to one."
+        )
+
+    properties = {"place": _text("The place"), "question": _text("What the person wants to know, in their words")}
+    required = ("place",)
+
+    def run(self, place, question=""):
+        every = settings.outside_cameras()
+        found = next((n for n in every if n.lower() in str(place).lower() or str(place).lower().strip() in n.lower()), None)
+        if not found:
+            return False, f"There is no camera for that place. There are for {', '.join(every)}"
+        return True, json.dumps(pictures.look(every[found], question, f"the {found.lower()}"), ensure_ascii=False)

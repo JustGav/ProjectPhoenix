@@ -164,6 +164,28 @@ it sees and shows the pictures. It cannot look through any other camera.
 - A Blink camera is asked for a new picture, which takes up to 20 seconds.
 - In the chat page the pictures stay with the chat until you delete it.
 
+**Other outside cameras** adds places such as the driveway in the same way. It says which people,
+cars and things it sees there, and never who somebody is.
+
+## The weather, alarms and power
+
+- Set **Weather** to your weather entity, and ask about today, the week or the next hours. "Send me the
+  weather every morning at 7:30" starts a chat with it every day.
+- "Wake me up at 7 on weekdays" rings your phone on its alarm volume every half minute, for up to ten
+  minutes, until you press **Stop** or tell it to stop. This needs the Home Assistant app for Android and
+  your phone under **Phones**. Keep your own alarm for a morning that matters: this one needs your
+  network, your phone's connection and Home Assistant to be up.
+- "How much is the PC using?" reads every plug and meter that measures power.
+
+## Going out
+
+Say "I'm going out". It asks for how long, and says which lights and other things are still on. What
+it looks at besides lights is under **Check when leaving**. It turns nothing off before you agree.
+
+With a **Heating mode**, an input_select with the options Home and Away, it chooses Away when
+everybody is out for three hours or more, and Home an hour before you are back. Your own automations
+decide what each mode does. If somebody's **People** entity has no location, it asks whether they stay.
+
 ## Calendar and reminders
 
 Ask what is happening today, or tell it about an appointment or something to be reminded of. It uses

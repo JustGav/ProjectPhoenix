@@ -1,7 +1,8 @@
 """Follows Home Assistant as things happen: movement in rooms, and what people want to be told.
 
-Nothing here switches anything. All it does is keep the last movement of each room, and start a
-chat with somebody who asked for one.
+Movement never switches anything. This keeps the last movement of each room, starts a chat with
+somebody who asked for one, and does what was set for a time: alarms, the weather in the morning,
+and the heating going back to normal before somebody comes home.
 """
 
 import asyncio
@@ -17,12 +18,14 @@ import chats
 import clock
 import homeassistant
 import rooms
+import routines
 import settings
 import store
 
 log = logging.getLogger("events")
 TICK = 5  # seconds between looks at the clock and at what people asked for
 MOST_AN_HOUR = 10  # chats started with one person
+PRESSED = "mobile_app_notification_action"  # a button on a phone's notification
 GONE = ("unavailable", "unknown", None)
 
 
@@ -78,6 +81,9 @@ class Follower:
         if message.get("type") == "result" and not message.get("success", True):
             log.warning("Home Assistant refused to be followed: %s", (message.get("error") or {}).get("message"))
         news = message.get("event") or {}
+        if news.get("event_type") == PRESSED:
+            routines.pressed((news.get("data") or {}).get("action"), time.time())
+            return
         for entity, found in (news.get("a") or {}).items():
             self.note(entity, found.get("s"), found.get("lc") or time.time())
         for entity, found in (news.get("c") or {}).items():
@@ -179,6 +185,28 @@ class Follower:
             job = asyncio.create_task(self.tell(alert))
             self.telling.add(job)
             job.add_done_callback(self.telling.discard)
+        for owner, title, words in await asyncio.to_thread(self.on_time):
+            job = asyncio.create_task(asyncio.to_thread(chats.tell, owner, title, words))
+            self.telling.add(job)
+            job.add_done_callback(self.telling.discard)
+
+    @staticmethod
+    def on_time():
+        """Do what was set for now. Returns the chats to start."""
+        now, found = time.time(), []
+        for row in routines.due(now):
+            try:
+                if chat := routines.act(row, now):
+                    found.append(chat)
+            except Exception as exc:
+                log.warning("What was set for %s did not work (%s): %s", row["clock"], row["kind"], exc)
+                if row["kind"] == "heating":  # a cold house matters, so keep trying
+                    routines.add(row["owner"], "heating", row["clock"], [], "", now + 60)
+        try:
+            routines.ring(now)
+        except Exception as exc:
+            log.warning("The phone could not ring: %s", type(exc).__name__)
+        return found
 
     # The connection
 
@@ -195,7 +223,8 @@ class Follower:
             if json.loads(await asyncio.wait_for(line.recv(), 10)).get("type") != "auth_ok":
                 raise RuntimeError("Home Assistant did not let the app in")
             log.info("Following %s motion sensors", len(self.sensors))
-            followed, number, looked = set(), 0, 0
+            followed, number, looked = set(), 1, 0
+            await line.send(json.dumps({"id": number, "type": "subscribe_events", "event_type": PRESSED}))
             while True:
                 if time.monotonic() - looked >= TICK:
                     looked = time.monotonic()
