@@ -1,0 +1,42 @@
+name: The Peeps
+version: "0.1.0"
+slug: the_peeps
+description: Two house voices that answer your question and argue about it, out loud. Strong language
+url: https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/the-peeps
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+init: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:account-voice
+panel_title: The Peeps
+homeassistant_api: true
+map:
+  - type: media
+    read_only: false
+options:
+  openrouter_api_key: ""
+  chat_model: google/gemma-4-26b-a4b-it
+  speech_model: elevenlabs/eleven-v4-turbo
+  calm_voice: bill
+  loud_voice: adam
+  calm_character: >-
+    A calm, unhurried, wise narrator. Savours words, finds quiet wonder in the plumbing, makes dry little digs at the other one, and now and then says "Mmmmm." Never swears, which annoys the other one even more.
+  loud_character: >-
+    Loud, furious and impatient, with colourful comparisons about how cold or warm it is. Calls the person who asks "gangster" or "man" and is on their side. Cannot stand the slow poetry of the other one.
+  swearing: true
+  readings: []
+schema:
+  openrouter_api_key: password
+  chat_model: str
+  speech_model: str
+  calm_voice: str
+  loud_voice: str
+  calm_character: str
+  loud_character: str
+  swearing: bool
+  readings:
+    - match(^[^:]+:\s*[a-z_]+\.[a-z0-9_]+$)

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Peeps</title>
+<style>
+body{margin:0;background:#14161b;color:#eee;font:16px system-ui,sans-serif}main{max-width:760px;margin:auto;padding:16px}
+h1{font-size:22px;margin:0 0 12px}form{display:flex;gap:8px}
+input{flex:1;min-width:0;background:#262a33;color:inherit;border:1px solid #555;border-radius:8px;padding:10px;font:inherit}
+button{background:#262a33;color:inherit;border:1px solid #555;border-radius:8px;padding:10px 16px;font:inherit;cursor:pointer}
+form button{background:#e0a030;color:#111;border:0;font-weight:600}button:disabled{opacity:.5}
+#say{color:#e0a030;min-height:24px;margin:12px 0}.line{margin:8px 0;padding:10px 12px;border-radius:10px}
+.CALM{background:#1f3340;margin-right:28px}.LOUD{background:#40241f;margin-left:28px}.now{outline:2px solid #e0a030}
+</style></head><body><main><h1>The Peeps</h1>
+<form id="form"><input id="q" maxlength="300" aria-label="Your question" value="Hey peeps, what is the temperature?"><button id="go">Ask</button></form>
+<div id="say" role="status"></div><div id="lines"></div>
+<div id="after" hidden><button id="again">Play again</button> <button id="keep">Save</button></div></main>
+<script>
+const $=i=>document.getElementById(i),audio=new Audio();let now=null,turn=0;
+async function call(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
+ const a=await r.json().catch(()=>({error:"That did not work"}));if(!r.ok)throw Error(a.error||"That did not work");return a}
+async function play(){const me=++turn;audio.pause();$("say").textContent="Arguing...";let trouble="";
+ for(const [n,el] of now.els.entries()){let url;
+  try{const r=await fetch(`api/sound/${now.id}/${n}`);if(!r.ok)throw Error((await r.json()).error);url=URL.createObjectURL(await r.blob())}catch(e){trouble=e.message||"A line has no sound"}
+  if(me!==turn)return;if(!url)continue;el.classList.add("now");audio.src=url;
+  await new Promise(done=>{audio.onended=audio.onerror=audio.onpause=done;audio.play().catch(()=>{trouble="Press Play again to hear them";done()})});
+  el.classList.remove("now");URL.revokeObjectURL(url);if(me!==turn)return;await new Promise(d=>setTimeout(d,150))}
+ if(me===turn)$("say").textContent=trouble}
+$("form").onsubmit=async e=>{e.preventDefault();turn++;audio.pause();$("go").disabled=true;$("after").hidden=true;$("lines").textContent="";$("say").textContent="They are thinking...";
+ try{const a=await call("api/ask",{question:$("q").value});now={id:a.id,els:a.lines.map(l=>{const d=document.createElement("div");d.className="line "+l.who;d.textContent=l.say;$("lines").append(d);return d})};$("after").hidden=false;play()}
+ catch(x){$("say").textContent=x.message}$("go").disabled=false};
+$("again").onclick=play;
+$("keep").onclick=async()=>{$("keep").disabled=true;try{$("say").textContent="Saved in the media folder: "+(await call("api/save/"+now.id)).saved}catch(x){$("say").textContent=x.message}$("keep").disabled=false};
+</script></body></html>

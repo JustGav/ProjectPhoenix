@@ -1,0 +1,28 @@
+configuration:
+  openrouter_api_key:
+    name: OpenRouter API key
+    description: Pays for the words and the voices. Each question costs a little.
+  chat_model:
+    name: Chat model
+    description: Writes the argument.
+  speech_model:
+    name: Speech model
+    description: Speaks it. It has to be able to send MP3.
+  calm_voice:
+    name: Voice of the calm one
+    description: A voice of the speech model.
+  loud_voice:
+    name: Voice of the loud one
+    description: A voice of the speech model.
+  calm_character:
+    name: The calm one
+    description: What this character is like.
+  loud_character:
+    name: The loud one
+    description: What this character is like.
+  swearing:
+    name: Swearing
+    description: The loud one swears in every line. Turn this off when others can hear it.
+  readings:
+    name: More readings
+    description: "What else they may talk about, one on each line, such as Boiler water: sensor.boiler_flow_temperature. They always know the weather, the thermostats and which lights are on."
