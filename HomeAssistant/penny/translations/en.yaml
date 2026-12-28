@@ -61,7 +61,7 @@ configuration:
     description: More tools from Home Assistant's MCP server, by name. Blocked actions do not cover these, and some can change your setup.
   tv_app:
     name: TV app
-    description: The slug of the Xtream Tunnel app that casts TV channels. That app is not public yet, so leave this empty.
+    description: The slug of the Xtream Tunnel app that casts TV channels. It is in this repository too. The slug is in the address of its page in Home Assistant, and ends in _xtream_tunnel. Leave empty if you do not use it.
   silo_url:
     name: Silo address
     description: Where your Silo media library is, for example http://192.168.1.10:8097. Leave empty if you do not use it.

@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recordings</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f7, #111618);
+  --panel: light-dark(#ffffff, #1a2124);
+  --line: light-dark(#dbe1e4, #2c363a);
+  --text: light-dark(#182124, #e6ecee);
+  --muted: light-dark(#5a686e, #96a5ab);
+  --accent: light-dark(#0b6e80, #56bccd);
+  --airing: light-dark(#d9ecef, #21404a);
+  --red: light-dark(#c03a24, #ff8a73);
+  --warn: light-dark(#a04a00, #f2bd4b);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100dvh; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 16px/1.35 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+button, select { font: inherit; color: inherit; }
+main { height: 100%; max-width: 1200px; margin: 0 auto; padding: clamp(14px, 3vh, 36px) clamp(12px, 4vw, 56px);
+  display: flex; flex-direction: column; gap: 12px; }
+header { display: flex; align-items: baseline; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+h1 { flex: 1; min-width: 0; margin: 0; font-size: 22px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+h1:focus { outline: none; }
+#clock { font-variant-numeric: tabular-nums; color: var(--muted); }
+#body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; margin: 0 -4px; }
+.facts { margin: 0 0 14px; max-width: 72ch; }
+.facts p { margin: 0 0 8px; }
+.facts .about { line-height: 1.5; }
+.facts .muted { color: var(--muted); }
+.facts .warn, .row .warn { color: var(--warn); }
+.day { margin: 14px 0 4px 14px; font-size: 14px; color: var(--muted); }
+.day:first-child { margin-top: 0; }
+.row {
+  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 7px 16px;
+  border: 1px solid transparent; border-radius: 8px; background: none; text-align: left; cursor: pointer;
+}
+.row + .row { margin-top: 2px; }
+.row:focus { outline: none; }
+.row.on { background: var(--airing); border-color: var(--accent); }
+.row .mark { flex: none; width: 24px; height: 24px; color: var(--muted); }
+.row .mark svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+.row.on .mark { color: var(--accent); }
+.row .mark.live, .row.on .mark.live { color: var(--red); }
+.row .main { flex: 1; min-width: 0; }
+.row .name, .row .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .name { font-weight: 600; }
+.row .sub { font-size: 13px; color: var(--muted); }
+.row .sub.warn { white-space: normal; color: var(--warn); }
+.row .end { flex: none; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.row .seen { display: block; height: 4px; max-width: 220px; margin-top: 5px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.row.on .seen { background: var(--bg); }
+.row .seen i { display: block; height: 100%; background: var(--accent); }
+label.row { cursor: pointer; }
+.row select { max-width: 60%; min-height: 38px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.row select:focus { outline: none; }
+#home .row { min-height: 60px; font-size: 18px; }
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; color: var(--muted); }
+#problem { color: var(--warn); }
+#player { color-scheme: dark; color: var(--text); position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; }
+#player video { flex: 1; min-height: 0; width: 100%; }
+#player .top { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+  background: linear-gradient(rgb(0 0 0 / .75), transparent); transition: opacity .3s; }
+#player .top span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#player .top button { min-height: 42px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; }
+#player .top button:hover, #player .top button:focus-visible { border-color: var(--accent); background: var(--airing); outline: none; }
+#player .note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; pointer-events: none; }
+#player.quiet .top { opacity: 0; }
+@media (max-width: 600px) { .row { padding: 7px 10px; gap: 10px; } .row .mark { width: 20px; height: 20px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="title" tabindex="-1">Recordings</h1><span id="clock"></span></header>
+  <div id="body"></div>
+  <footer><span id="problem" role="status"></span><span id="space"></span></footer>
+</main>
+<div id="player" hidden>
+  <video controls playsinline></video>
+  <div class="note" role="status"></div>
+  <div class="top"><span></span><button type="button" id="again">Back 10 s</button><button type="button" id="skip">On 30 s</button><button type="button" id="leave">Close</button></div>
+</div>
+
+<script>
+// The dashboard card passes on Home Assistant's light or dark setting.
+const theme = new URLSearchParams(location.search).get("theme");
+if (theme === "dark" || theme === "light") document.documentElement.style.colorScheme = theme;
+
+const $ = (id) => document.getElementById(id);
+const clock = new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit"});
+const day = new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "numeric", month: "short"});
+const longDay = new Intl.DateTimeFormat("en-GB", {weekday: "long", day: "numeric", month: "long"});
+const time = (s) => clock.format(s * 1000), date = (s) => day.format(s * 1000);
+const ICONS = {
+  back: "M15.5 5 8.5 12l7 7z", next: "M8.5 5l7 7-7 7z", live: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z",
+  folder: "M3 6h7l2 2h9v11H3z", show: "M3 5h18v12H3zm5 14h8v2H8z", clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm1 9.6 4 2.3-1 1.7-5-2.9V7h2z",
+  pass: "M12 5V2l5 4-5 4V7a5 5 0 1 0 5 5h2a7 7 0 1 1-7-7z", guide: "M3 4h18v4H3zm0 6h7v4H3zm9 0h9v4h-9zm-9 6h11v4H3zm13 0h5v4h-5z",
+  bin: "M7 8h10l-1 13H8zm2-4h6l1 2h4v1.5H4V6h4z", bad: "M12 3 1.5 21h21zm-1 7h2v5h-2zm0 6.5h2v2h-2z", play: "M8 5v14l11-7z", stop: "M6 6h12v12H6z", tick: "M9.5 18 4 12.5l1.8-1.8 3.7 3.7L18.2 5.7 20 7.5z",
+};
+let data = null, tvs = [], stack = [], loading = false;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function mark(name) {
+  const node = el("span", "mark" + (name === "live" ? " live" : ""));
+  node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+  return node;
+}
+function row(icon, name, onclick, {sub, warn, end, seen} = {}) {
+  const node = el("button", "row"), main = el("span", "main");
+  node.type = "button";
+  main.append(el("span", "name", name));
+  if (sub) main.append(el("span", "sub", sub));
+  if (warn) main.append(el("span", "sub warn", warn));
+  if (seen) { const bar = el("span", "seen"), part = el("i"); part.style.width = Math.min(seen * 100, 100) + "%"; bar.append(part); main.append(bar); }
+  node.append(mark(icon), main);
+  if (end) node.append(el("span", "end", end));
+  node.onclick = onclick;
+  node.onmousemove = () => { if (document.activeElement !== node && document.activeElement?.tagName !== "SELECT") node.focus({preventScroll: true}); };
+  return node;
+}
+function facts(...lines) {
+  const node = el("div", "facts");
+  for (const [className, text] of lines) if (text) node.append(el("p", className, text));
+  return node;
+}
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const long = (s) => { const m = Math.max(Math.round(s / 60), 1); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
+const at = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(Math.floor(s) % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
+const plain = (t) => t.replace(/^\s*(brand new|new|live)\s*:\s*/i, "").replace(/\s*\((19|20)\d\d\)\s*$/, "").trim();
+const find = (id) => data.recordings.find((r) => r.id === id);
+const kept = () => data.recordings.filter((r) => r.state === "done" || r.state === "recording").sort((a, b) => b.start - a.start);
+const planned = () => data.recordings.filter((r) => r.state === "upcoming");
+const failed = () => data.recordings.filter((r) => r.state === "failed");
+const running = (r) => r.state === "recording";
+
+// Screens. Each gives a title and what is on it.
+
+const home = () => {
+  const box = el("div");
+  box.id = "home";
+  const live = kept().filter(running).length;
+  box.append(
+    row("show", "My shows", () => go(shows), {end: String(kept().length), sub: live ? `${plural(live, "programme")} recording now` : ""}),
+    row("clock", "To do list", () => go(todo), {end: String(planned().length), sub: planned()[0] ? `Next: ${plain(planned()[0].title)}, ${date(planned()[0].start)} ${time(planned()[0].start)}` : "",
+      warn: failed().length ? `${plural(failed().length, "programme")} did not record` : ""}),
+    row("pass", "Season passes", () => go(passes), {end: String(data.rules.length)}),
+    row("guide", "TV guide", () => { location.href = "guide" + location.search; }, {sub: "Find something to record"}),
+  );
+  return ["Recordings", box];
+};
+
+function showRow(r, name) {
+  const progress = r.seconds && r.watched > 30 ? r.watched / r.seconds : 0;
+  return row(running(r) ? "live" : r.missing ? "bad" : "show", name, () => go(detail, r.id), {
+    sub: r.subtitle || (name === plain(r.title) ? r.channel_name : r.about), end: `${date(r.start)}`, seen: progress,
+    warn: running(r) ? `Recording until ${time(r.stop)}` : r.missing ? "The file is gone" : "",
+  });
+}
+
+const shows = () => {
+  const folders = new Map();
+  for (const r of kept()) { const key = plain(r.title).toLowerCase(); folders.set(key, [...(folders.get(key) || []), r]); }
+  if (!folders.size) return ["My shows", facts(["", "Nothing has been recorded yet."], ["muted", "Choose a programme in the TV guide and press Record. It appears here when it starts."]), row("guide", "Open the TV guide", () => { location.href = "guide" + location.search; })];
+  return ["My shows", ...[...folders].map(([key, all]) => all.length === 1 ? showRow(all[0], plain(all[0].title))
+    : row(all.some(running) ? "live" : "folder", plain(all[0].title), () => go(folder, key), {sub: all[0].channel_name, end: `${all.length}`}))];
+};
+
+const folder = (key) => {
+  const all = kept().filter((r) => plain(r.title).toLowerCase() === key);
+  return all.length ? [plain(all[0].title), ...all.map((r) => showRow(r, `${date(r.start)}, ${time(r.start)}`))] : null;
+};
+
+const detail = (id) => {
+  const r = find(id);
+  if (!r || r.state === "failed") return null;
+  const resume = r.watched > 30 && r.watched < (r.seconds || 0) - 60, playable = r.file && !r.missing && (r.seconds || !running(r));
+  const rows = [];
+  if (playable) {
+    if (resume) rows.push(row("play", "Carry on watching", () => play(r, r.watched), {end: at(r.watched)}));
+    rows.push(row("play", resume ? "Play from the start" : "Play", () => play(r, 0)));
+    if (tvs.length) rows.push(row("show", "Play on a TV", () => go(pickTv, id)));
+  }
+  if (running(r)) rows.push(row("stop", "Stop recording", () => act("stop", {id}), {sub: "Keeps what has been recorded so far"}));
+  if (r.rule) rows.push(row("pass", "Season pass options", () => go(pass, r.rule)));
+  rows.push(row("bin", "Delete", () => go(remove, id)));
+  return [plain(r.title), facts(["", r.subtitle], ["muted", `${longDay.format(r.start * 1000)}, ${time(r.start)} to ${time(r.stop)}, ${r.channel_name}`],
+    ["muted", [r.seconds ? `${long(r.seconds)} recorded` : "", r.size ? `${(r.size / 1e9).toFixed(1)} GB` : ""].filter(Boolean).join(", ")],
+    ["warn", running(r) ? `Recording until ${time(r.stop)}` : r.missing ? "The file is no longer in the recordings folder." : r.note ? r.note + "." : ""], ["about", r.about]), ...rows];
+};
+
+const remove = (id) => {
+  const r = find(id);
+  return r && [`Delete ${plain(r.title)}?`, facts(["", `Recorded on ${longDay.format(r.start * 1000)}. This can't be undone.`]),
+    row("back", "Keep it", back), row("bin", "Delete it", async () => { if (await act("delete", {id})) { stack = stack.filter((s) => s.args[0] !== id); draw(); } })];
+};
+
+const pickTv = (id) => {
+  const r = find(id);
+  if (!r) return null;
+  return [`Play ${plain(r.title)} on`, ...tvs.map((tv) => row("show", tv.name, async () => {
+    if (await act("show", {id, player: tv.id, seconds: r.watched < (r.seconds || 0) - 60 ? r.watched : 0})) { back(); say(`Playing on ${tv.name}. Pause and stop are on its card in the TV guide.`); }
+  }, {sub: tv.channel ? `Playing ${tv.channel.name}` : tv.area || ""}))];
+};
+
+const todo = () => {
+  const nodes = [];
+  if (failed().length) nodes.push(el("div", "day", "Did not record"), ...failed().map((r) => row("bad", plain(r.title), () => go(missed, r.id), {sub: `${r.channel_name}, ${date(r.start)} ${time(r.start)}`, warn: r.note ? r.note + "." : ""})));
+  let last = "";
+  for (const r of planned()) {
+    const today = longDay.format(r.start * 1000);
+    if (today !== last) nodes.push(el("div", "day", last = today));
+    nodes.push(row(r.rule ? "pass" : "clock", plain(r.title), () => go(upcoming, r.id), {sub: r.subtitle ? `${r.subtitle}, ${r.channel_name}` : r.channel_name, end: `${time(r.start)} to ${time(r.stop)}`, warn: warning(r)}));
+  }
+  return ["To do list", ...(nodes.length ? nodes : [facts(["", "Nothing is waiting to be recorded."], ["muted", "Choose a programme in the TV guide and press Record."]), row("guide", "Open the TV guide", () => { location.href = "guide" + location.search; })])];
+};
+const waiting = (r) => r.start <= Date.now() / 1000;
+const warning = (r) => waiting(r) ? `${r.note || "Starting"}.` : r.clash ? `Needs a connection that may be in use by ${r.clash.join(" and ")}.` : "";
+
+const missed = (id) => {
+  const r = find(id);
+  return r && r.state === "failed" ? [plain(r.title), facts(["muted", `${longDay.format(r.start * 1000)}, ${time(r.start)} to ${time(r.stop)}, ${r.channel_name}`], ["warn", `Not recorded. ${r.note || ""}.`], ["about", r.about]),
+    row("tick", "Take it off the list", () => act("cancel", {id}))] : null;
+};
+
+const upcoming = (id) => {
+  const r = find(id);
+  if (!r) return null;
+  if (r.state !== "upcoming") return detail(id);
+  return [plain(r.title), facts(["", r.subtitle], ["muted", `${longDay.format(r.start * 1000)}, ${time(r.start)} to ${time(r.stop)}, ${r.channel_name}`], ["warn", warning(r)], ["about", r.about]),
+    ...(waiting(r) ? [row("live", "Record it now", () => start(id), {sub: "Asks which channel to stop if every connection is in use"})] : []),
+    row("bin", "Don't record this one", () => act("cancel", {id})),
+    ...(r.rule ? [row("pass", "Season pass options", () => go(pass, r.rule))] : [])];
+};
+
+const choose = (id, busy) => ["Stop a channel first?", facts(["", "Every connection is in use. Choose what to stop."]), ...busy.map((c) => row("stop", `Stop ${c.name}`, async () => { if (await act("start", {id, instead: c.id})) back(); }, {
+  sub: c.players.map((p) => p.recording ? `Recording ${p.name}` : `Playing on ${p.name}`).join(", ")})), row("back", "Leave everything as it is", back)];
+async function start(id) {
+  const answer = await act("start", {id}, true);
+  if (answer?.busy) go(choose, id, answer.busy);
+}
+
+const ruleText = (r) => [r.channel_name, r.around === null ? "any time" : `around ${usual(r)}`, r.only_new ? "new only" : "", r.keep ? `keeps ${r.keep}` : ""].filter(Boolean).join(", ");
+const usual = (r) => `${String(Math.floor(r.usual / 60)).padStart(2, "0")}:${String(r.usual % 60).padStart(2, "0")}`;
+const passes = () => ["Season passes", ...(data.rules.length ? data.rules.map((r) => row("pass", r.title, () => go(pass, r.id), {sub: ruleText(r), end: `${planned().filter((p) => p.rule === r.id).length} to do`}))
+  : [facts(["", "There are no season passes yet."], ["muted", "When you record a programme, choose Every time it is on. New showings are then added whenever the guide updates."])])];
+
+function option(name, options, value, change) {
+  const node = el("label", "row"), select = el("select"), main = el("span", "main");
+  main.append(el("span", "name", name));
+  select.append(...options.map(([text, v]) => new Option(text, v, false, v === value)));
+  select.onchange = () => change(select.value);
+  node.append(mark("next"), main, select);
+  return node;
+}
+const pass = (id) => {
+  const r = data.rules.find((x) => x.id === id);
+  if (!r) return null;
+  const save = (change) => act("pass", {id, repeat: {same_time: r.around !== null, only_new: !!r.only_new, keep: r.keep, ...change}});
+  const keeps = [["Until I delete them", "0"], ["Latest 3", "3"], ["Latest 5", "5"], ["Latest 10", "10"], ["Latest 20", "20"]];
+  const next = planned().filter((p) => p.rule === id);
+  return [r.title, facts(["muted", `Every showing on ${r.channel_name}`], ["", next.length ? `Next: ${date(next[0].start)}, ${time(next[0].start)}. ${plural(next.length, "showing")} on the to do list.` : "No showings are in the guide at the moment."]),
+    option("When", [["Any time it is on", ""], [`Around ${usual(r)} only`, "1"]], r.around === null ? "" : "1", (v) => save({same_time: !!v})),
+    option("Showings", [["All of them", ""], ["Only those marked New", "1"]], r.only_new ? "1" : "", (v) => save({only_new: !!v})),
+    option("Keep", keeps, String(r.keep), (v) => save({keep: Number(v)})),
+    row("bin", "Delete this pass", () => act("unpass", {id}), {sub: "What has been recorded stays"})];
+};
+
+// Moving about
+
+function go(screen, ...args) {
+  if (stack.length) stack.at(-1).focus = focused();
+  stack.push({screen, args, focus: 0});
+  say("");
+  draw();
+}
+function back() {
+  if (stack.length > 1) { stack.pop(); say(""); draw(); }
+}
+const rows = () => [...$("body").querySelectorAll(".row")];
+const focused = () => Math.max(rows().findIndex((r) => r.classList.contains("on")), 0);
+// Marked by hand, as a page inside a dashboard may not have the keyboard yet.
+function light(chosen) { for (const r of rows()) r.classList.toggle("on", r === chosen); }
+$("body").addEventListener("focusin", (event) => { const r = event.target.closest(".row"); if (r) light(r); });
+let shown = "";
+function draw(quiet) {
+  if (!data) return;
+  let view, top;
+  while (!(view = (top = stack.at(-1)).screen(...top.args))) stack.pop();  // what it showed has gone
+  const [title, ...nodes] = view;
+  const focus = quiet ? focused() : top.focus, scroll = quiet ? $("body").scrollTop : null;
+  $("title").textContent = title;
+  $("body").replaceChildren(...nodes);
+  if (stack.length > 1) $("body").append(row("back", "Back", back));
+  if (scroll !== null) $("body").scrollTop = scroll; else $("body").scrollTop = 0;
+  const target = rows()[Math.min(focus, rows().length - 1)];
+  (target?.querySelector("select") || target)?.focus({preventScroll: scroll !== null});
+  light(target);
+  $("space").textContent = `Room for about ${plural(data.hours_left, "more hour")}`;
+}
+function say(text) { $("problem").textContent = text; }
+
+document.addEventListener("keydown", (event) => {
+  if (!$("player").hidden) return playerKey(event);
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const all = rows(), now = focused(), select = document.activeElement?.tagName === "SELECT";
+  const to = {ArrowDown: Math.min(now + 1, all.length - 1), ArrowUp: Math.max(now - 1, 0), Home: 0, End: all.length - 1,
+    PageDown: Math.min(now + 8, all.length - 1), PageUp: Math.max(now - 8, 0)}[event.key];
+  if (to !== undefined) {
+    event.preventDefault();
+    (all[to]?.querySelector("select") || all[to])?.focus();
+    all[to]?.scrollIntoView({block: "nearest"});
+  } else if (["Escape", "Backspace"].includes(event.key) || event.key === "ArrowLeft") {
+    event.preventDefault();
+    back();
+  } else if (event.key === "ArrowRight" || select && event.key === "Enter") {
+    event.preventDefault();
+    if (select) document.activeElement.showPicker?.();
+    else all[now]?.click();
+  }
+});
+
+// Talking to the app
+
+const LOST = "Xtream Tunnel is not answering. Check that it is running.";
+async function act(action, body, wantBusy) {
+  say("");
+  try {
+    const response = await fetch("api/recordings/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const answer = await response.json().catch(() => ({}));
+    if (response.ok) { data = answer; shown = key(); draw(true); return true; }
+    if (wantBusy && answer.busy?.length) return answer;
+    say(answer.error ? answer.error + "." : LOST);
+  } catch { say(LOST); }
+  return false;
+}
+const key = () => JSON.stringify([data.recordings.map(({seconds, ...r}) => [r, Math.floor((seconds || 0) / 60)]), data.rules, data.hours_left, tvs.map((t) => [t.id, t.channel?.id])]);
+async function load() {
+  if (loading) return;
+  loading = true;
+  try {
+    const [list, players] = await Promise.all([fetch("api/recordings"), fetch("api/players")]);
+    if (!list.ok) throw new Error(list.status);
+    data = await list.json();
+    if (players.ok) tvs = (await players.json()).players.filter((p) => p.kind === "tv" && p.ready);
+    if ($("problem").textContent === LOST) say("");
+    if (key() !== shown && $("player").hidden && document.activeElement?.tagName !== "SELECT") { const first = !shown; shown = key(); draw(!first); }
+  } catch { say(LOST); }
+  loading = false;
+}
+
+// Watching here
+
+const player = $("player"), video = player.querySelector("video"), note = player.querySelector(".note");
+let hls = null, playing = null, saved = 0, quiet;
+let library;
+const loadLibrary = () => library ??= new Promise((done, bad) => {
+  const script = document.createElement("script");
+  script.src = "static/hls.js"; script.onload = done;
+  script.onerror = () => { library = undefined; bad(); };
+  document.head.append(script);
+});
+async function play(r, from) {
+  playing = r.id;
+  player.hidden = false;
+  player.querySelector(".top span").textContent = plain(r.title);
+  note.textContent = "Opening";
+  wake();
+  const url = `api/recordings/${r.id}/${r.file}`;
+  hls?.destroy(); hls = null;
+  if (r.file === "video.mp4" || !(await loadLibrary().then(() => window.Hls?.isSupported(), () => false))) {
+    video.src = url;
+    video.onloadedmetadata = () => { video.currentTime = from; };
+  } else {
+    hls = new Hls({startPosition: from || 0});
+    hls.on(Hls.Events.ERROR, (_, error) => { if (error.fatal) reopen(); });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+  }
+  video.play().catch(() => { note.textContent = ""; });
+  $("leave").focus();
+}
+let tries = 0;
+async function reopen() {  // a finished recording becomes one file, under another name
+  const id = playing, from = video.currentTime || find(id)?.watched || 0, old = find(id)?.file;
+  if (id === null) return;
+  await load();
+  if (playing !== id) return;
+  if (find(id)?.file && (find(id).file !== old || tries++ < 2)) play(find(id), from);
+  else note.textContent = "This browser can't play this recording. Try it on a TV instead.";
+}
+video.addEventListener("playing", () => { note.textContent = ""; tries = 0; });
+video.addEventListener("error", () => { if (!hls && video.getAttribute("src")) reopen(); });
+video.addEventListener("timeupdate", () => { if (Math.abs(video.currentTime - saved) > 10) save(); });
+video.addEventListener("ended", () => { save(0); leave(); });
+function save(seconds = video.currentTime) {
+  if (playing === null || !video.duration) return;
+  saved = seconds;
+  const r = find(playing);
+  if (r) r.watched = Math.floor(seconds);
+  fetch("api/recordings/watched", {method: "POST", keepalive: true, headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: playing, seconds})}).catch(() => {});
+}
+function leave() {
+  if (playing === null) return;
+  if (!video.ended) save();
+  playing = null; tries = 0;
+  hls?.destroy(); hls = null;
+  video.pause(); video.removeAttribute("src"); video.load();
+  if (document.fullscreenElement) document.exitFullscreen();
+  player.hidden = true;
+  draw();
+}
+const seek = (by) => { video.currentTime = Math.max(0, Math.min(video.currentTime + by, (video.duration || 1e9) - 1)); wake(); };
+function wake() {
+  player.classList.remove("quiet");
+  clearTimeout(quiet);
+  quiet = setTimeout(() => player.classList.add("quiet"), 3500);
+}
+function playerKey(event) {
+  wake();
+  const doing = {Escape: leave, Backspace: leave, ArrowLeft: () => seek(-10), ArrowRight: () => seek(30),
+    " ": () => { if (event.target.tagName !== "BUTTON") video.paused ? video.play() : video.pause(); else return true; }}[event.key];
+  if (doing && !doing()) event.preventDefault();
+}
+$("again").onclick = () => seek(-10);
+$("skip").onclick = () => seek(30);
+$("leave").onclick = leave;
+player.onmousemove = player.ontouchstart = wake;
+addEventListener("pagehide", () => { if (playing !== null && !video.ended) save(); });
+
+setInterval(() => { $("clock").textContent = `${date(Date.now() / 1000)} ${time(Date.now() / 1000)}`; }, 1000);
+setInterval(load, 5000);
+stack.push({screen: home, args: [], focus: 0});
+load();
+</script>
+</body>
+</html>

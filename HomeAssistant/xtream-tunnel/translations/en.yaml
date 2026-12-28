@@ -1,0 +1,79 @@
+configuration:
+  pia_username:
+    name: PIA username
+    description: Starts with p, followed by numbers.
+  pia_password:
+    name: PIA password
+  pia_region:
+    name: PIA region
+    description: For example uk, uk_manchester, ireland or nl_amsterdam. An unknown region makes the TV Channels page list every option.
+  provider_url:
+    name: Provider address
+    description: For example http://example.com:8080. You can also paste a whole playlist link that contains your username and password.
+  provider_username:
+    name: Provider username
+    description: Leave empty if it is in the link above.
+  provider_password:
+    name: Provider password
+    description: Leave empty if it is in the link above.
+  max_connections:
+    name: Simultaneous connections
+    description: How many streams can play at once. Set 0 to use your provider's own limit.
+  buffer_seconds:
+    name: Buffer size (seconds)
+    description: How much video to hold before sending it to the network. More covers longer gaps from the provider, but adds delay.
+  retry_attempts:
+    name: Retries
+    description: How many times to reconnect to a channel before showing the Unavailable picture.
+  record_early:
+    name: Start recordings early (minutes)
+    description: Skipped when it would need a connection that is in use.
+  record_late:
+    name: End recordings late (minutes)
+    description: For programmes that overrun. Cut short when another recording needs the connection.
+  multicast_address:
+    name: Multicast address
+    description: Between 224.0.1.0 and 239.255.255.255. Addresses that start with 239 are meant for home networks.
+  multicast_port:
+    name: Multicast port
+  multicast_ttl:
+    name: Multicast reach (TTL)
+    description: 1 keeps it on your own network. Raise it only if routers must pass it on.
+  multicast_interface:
+    name: Multicast network interface
+    description: For example eno1. Leave empty to use Home Assistant's main connection.
+  refresh_hours:
+    name: Hours between playlist refreshes
+  show_new_groups:
+    name: Turn new groups on
+    description: Whether a group that your provider adds later starts switched on.
+  hide_duplicates:
+    name: Hide duplicate channels
+    description: Sends your TV player one copy of each channel, in the best quality.
+  local_bbc:
+    name: Your BBC region
+    description: When duplicates are hidden, the regional BBC channel to keep, for example South East. Separate other names for it with commas. Leave empty for the national one.
+  local_itv:
+    name: Your ITV region
+    description: The same for ITV1, for example Granada.
+  extra_guide_url:
+    name: Extra guide address
+    description: An XMLTV guide, plain or gzipped, for channels your provider has no listings for. For Polish channels, use https://epg.ovh/pl.gz. Leave empty for none.
+  extra_guide_groups:
+    name: Groups that use the extra guide
+    description: Part of a group's name, for example Polish. Separate several with commas. Leave empty for every group.
+  include_vod:
+    name: Include films and series
+  proxy_logos:
+    name: Fetch logos through the VPN
+  verify_ssl:
+    name: Check the provider's certificate
+    description: Turn off only if your provider uses https with an invalid certificate.
+  user_agent:
+    name: Player name sent to the provider
+    description: Leave empty to pass on your player's own name.
+  assistant_app:
+    name: Assistant app
+    description: The slug of an app that may find channels, read the TV guide, and play and stop them on your TVs. Leave empty to allow none.
+network:
+  8780/tcp: Xtream server for your TV player

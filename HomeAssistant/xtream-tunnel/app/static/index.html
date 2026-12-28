@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV Channels</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f7, #111618);
+  --panel: light-dark(#ffffff, #1a2124);
+  --line: light-dark(#dbe1e4, #2c363a);
+  --text: light-dark(#182124, #e6ecee);
+  --muted: light-dark(#5a686e, #96a5ab);
+  --accent: light-dark(#0b6e80, #56bccd);
+  --on-accent: light-dark(#ffffff, #0c1b1f);
+  --selected: light-dark(#e2f0f2, #203438);
+  --good: light-dark(#1d7a43, #5fc98a);
+  --bad: light-dark(#b3301f, #f08a78);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100dvh; display: flex; flex-direction: column;
+  background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select, input[type=search], textarea {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 12px; min-height: 38px;
+}
+button { cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.muted { color: var(--muted); }
+.bad { color: var(--bad); }
+
+header {
+  display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center;
+  padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+header .status { flex: 1 1 300px; min-width: 0; }
+#tunnel { font-weight: 600; }
+#tunnel::before {
+  content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+  margin-right: 8px; background: var(--muted);
+}
+#tunnel.connected::before { background: var(--good); }
+#tunnel.error::before { background: var(--bad); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(240px, 340px) 1fr; }
+section { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+#groups-pane { border-right: 1px solid var(--line); }
+.bar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
+}
+.bar h2 { font-size: 15px; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bar input[type=search] { flex: 1 1 160px; min-width: 0; }
+.list { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.row {
+  display: flex; align-items: center; gap: 12px; padding: 0 16px;
+  min-height: 48px; border-bottom: 1px solid var(--line);
+}
+.row.selected { background: var(--selected); }
+.row .open {
+  flex: 1; min-width: 0; border: 0; background: none; text-align: left;
+  padding: 8px 0; white-space: normal; border-radius: 0;
+}
+.name { overflow-wrap: anywhere; }
+.off .name { color: var(--muted); }
+.sub { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+label.row { cursor: pointer; }
+label.row .text { flex: 1; min-width: 0; padding: 6px 0; }
+.logo { width: 44px; height: 32px; object-fit: contain; flex: none; }
+.off .logo { opacity: .4; }
+.new { color: var(--accent); font-size: 13px; font-weight: 600; margin-left: 6px; }
+
+.switch {
+  appearance: none; flex: none; width: 42px; height: 24px; margin: 0; cursor: pointer;
+  border-radius: 12px; background: var(--muted); position: relative; transition: background .12s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+  border-radius: 50%; background: var(--panel); transition: transform .12s;
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(18px); }
+.empty { padding: 32px 16px; max-width: 52ch; color: var(--muted); }
+
+dialog {
+  width: min(520px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--text); padding: 20px;
+}
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog h2 { margin: 0 0 8px; font-size: 18px; }
+dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; }
+dialog dt { color: var(--muted); }
+dialog dd { margin: 0; user-select: all; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
+dialog dd.plain { font-family: inherit; }
+#receivers .row { padding: 0; }
+#receivers-note:empty { display: none; }
+dialog textarea { width: 100%; min-height: 140px; resize: vertical; }
+dialog .actions { justify-content: flex-end; margin-top: 16px; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+#toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 16px; padding: 8px 8px 8px 16px; min-height: 54px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / .25); max-width: calc(100vw - 32px);
+}
+#back { display: none; }
+@media (max-width: 760px) {
+  main { grid-template-columns: 1fr; }
+  #groups-pane { border-right: 0; }
+  body:not(.in-group) #channels-pane, body.in-group #groups-pane { display: none; }
+  #back { display: inline-block; }
+  #heading { flex: 1 1 calc(100% - 110px); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="status">
+    <div id="tunnel" role="status">Loading</div>
+    <div id="playlist" class="sub"></div>
+    <div id="problem" class="sub bad"></div>
+  </div>
+  <div class="actions">
+    <button id="show-receivers">TV players</button>
+    <button id="show-player">Player details</button>
+    <button id="show-phrases">Always hide</button>
+    <button id="refresh">Refresh playlist</button>
+    <button id="reconnect">Reconnect VPN</button>
+  </div>
+</header>
+
+<main>
+  <section id="groups-pane" aria-label="Groups">
+    <div class="bar">
+      <input type="search" id="group-search" placeholder="Find a group" aria-label="Find a group">
+      <button data-groups="true">All on</button>
+      <button data-groups="false">All off</button>
+    </div>
+    <ul class="list" id="groups"></ul>
+  </section>
+  <section id="channels-pane" aria-label="Channels">
+    <div class="bar">
+      <button id="back">Groups</button>
+      <h2 id="heading">All channels</h2>
+      <button data-channels="true">Turn these on</button>
+      <button data-channels="false">Turn these off</button>
+    </div>
+    <div class="bar">
+      <input type="search" id="channel-search" placeholder="Find a channel" aria-label="Find a channel">
+      <select id="show" aria-label="Which channels to list">
+        <option value="all">On and off</option>
+        <option value="visible">On only</option>
+        <option value="hidden">Off only</option>
+        <option value="new">New this week</option>
+      </select>
+    </div>
+    <div class="list" id="channels"></div>
+  </section>
+</main>
+
+<dialog id="player-dialog">
+  <h2>Connect your TV player</h2>
+  <p class="muted">In your TV player, add a playlist, choose Xtream Codes, and enter these details.</p>
+  <dl>
+    <dt>Server</dt><dd id="tm-server"></dd>
+    <dt>Username</dt><dd class="plain">Your provider username</dd>
+    <dt>Password</dt><dd class="plain">Your provider password</dd>
+  </dl>
+  <p class="muted" id="tm-note"></p>
+  <div class="actions"><button data-close>Close</button></div>
+</dialog>
+
+<dialog id="receivers-dialog">
+  <h2>TV players</h2>
+  <p class="muted">Choose which cast receivers appear as players. Turning one off stops what this app is playing on it.</p>
+  <div id="receivers"></div>
+  <p class="muted" id="receivers-note" role="status"></p>
+  <div class="actions"><button data-close>Close</button></div>
+</dialog>
+
+<dialog id="phrases-dialog">
+  <h2>Always hide</h2>
+  <p class="muted">Channels whose name contains any of these stay off, including ones added later.
+    One per line. A channel you turn on yourself still shows.</p>
+  <textarea id="phrases" aria-label="Phrases, one per line" spellcheck="false"></textarea>
+  <div class="actions">
+    <button data-close>Cancel</button>
+    <button class="primary" id="save-phrases">Save</button>
+  </div>
+</dialog>
+
+<div id="toast" role="status" hidden><span></span><button>Undo</button></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const number = new Intl.NumberFormat("en-GB");
+let groups = [], group = null, status = null, loaded = 0, total = 0, request = 0, lastSync;
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  };
+  const response = await fetch("api/" + path, options);
+  if (!response.ok) throw new Error(response.status);
+  return response.json();
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function toggle(checked, label, onChange) {
+  const input = el("input", "switch");
+  input.type = "checkbox";
+  input.setAttribute("role", "switch");
+  input.checked = checked;
+  if (label) input.setAttribute("aria-label", label);
+  input.onchange = () => onChange(input);
+  return input;
+}
+
+function toast(text, undo) {
+  $("toast").hidden = false;
+  $("toast").firstElementChild.textContent = text;
+  $("toast").lastElementChild.hidden = !undo;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => $("toast").hidden = true, undo ? 10000 : 5000);
+}
+
+async function change(path, body, text) {
+  try {
+    await api(path, body);
+    if (text) toast(text, true);
+  } catch {
+    toast("That change was not saved. Check that the app is running.");
+    await loadChannels();
+  }
+  await Promise.all([loadGroups(), loadStatus()]);
+}
+
+async function loadStatus() {
+  try { status = await api("status"); } catch {
+    $("tunnel").className = "error";
+    $("tunnel").textContent = "The app is not responding";
+    return;
+  }
+  const {tunnel, playlist, guide, account} = status;
+  $("tunnel").className = tunnel.state;
+  $("tunnel").textContent = tunnel.state === "connected"
+    ? `VPN connected through ${tunnel.region}` + (tunnel.exit_ip ? ` (${tunnel.exit_ip})` : "")
+    : tunnel.state === "error" ? "VPN down, so TV is blocked" : "VPN connecting";
+  const parts = [];
+  if (playlist.syncing) parts.push("Refreshing playlist");
+  else if (playlist.last_sync) {
+    parts.push(`${number.format(playlist.visible)} of ${number.format(playlist.total)} channels on` + (playlist.sent < playlist.visible
+      ? ` (${number.format(playlist.sent)} without duplicates)` : ""));
+    parts.push("refreshed " + new Date(playlist.last_sync * 1000).toLocaleString("en-GB",
+      {weekday: "short", hour: "2-digit", minute: "2-digit"}));
+  }
+  if (Number(account.expires)) parts.push("subscription ends " +
+    new Date(account.expires * 1000).toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}));
+  if (status.streams) parts.push(status.max_streams
+    ? `${status.streams} of ${status.max_streams} connections in use`
+    : status.streams === 1 ? "1 stream playing" : `${status.streams} streams playing`);
+  $("playlist").textContent = parts.join(", ");
+  const problems = [];
+  if (tunnel.state !== "connected" && tunnel.error) {
+    problems.push(tunnel.error + (tunnel.error.includes("region") && tunnel.regions.length
+      ? ". Available: " + tunnel.regions.map((r) => r.id).join(", ") : ""));
+  }
+  if (playlist.error) problems.push("Playlist: " + playlist.error);
+  if (guide.error) problems.push("TV guide: " + guide.error);
+  $("problem").textContent = problems.join(". ");
+  if (lastSync !== undefined && lastSync !== playlist.last_sync) { loadGroups(); loadChannels(); }
+  lastSync = playlist.last_sync;
+}
+
+async function loadGroups() {
+  try { groups = await api("groups"); } catch { return; }
+  drawGroups();
+}
+
+function drawGroups() {
+  const find = $("group-search").value.trim().toLowerCase();
+  const rows = groups.filter((g) => g.name.toLowerCase().includes(find)).map((g) => {
+    const row = el("li", "row" + (g.id === group ? " selected" : "") + (g.visible ? "" : " off"));
+    const open = el("button", "open");
+    open.append(el("div", "name", g.name));
+    const sub = el("div", "sub", `${number.format(g.visible)} of ${number.format(g.total)} on`);
+    if (g.new) sub.append(el("span", "new", `${number.format(g.new)} new`));
+    open.append(sub);
+    open.onclick = () => select(g.id);
+    row.append(open, toggle(g.enabled, `Group ${g.name}`, async (input) => {
+      await change("groups", {ids: [g.id], enabled: input.checked},
+        `${g.name} turned ${input.checked ? "on" : "off"}`);
+      loadChannels();
+    }));
+    return row;
+  });
+  if (!find && groups.length) {
+    const all = el("li", "row" + (group === null ? " selected" : ""));
+    const open = el("button", "open");
+    open.append(el("div", "name", "All channels"));
+    open.onclick = () => select(null);
+    all.append(open);
+    rows.unshift(all);
+  }
+  $("groups").replaceChildren(...rows);
+  if (!rows.length) $("groups").append(el("li", "empty", groups.length
+    ? "No group matches that." : "Groups appear here once the playlist has loaded."));
+}
+
+function select(id) {
+  group = id;
+  $("heading").textContent = groups.find((g) => g.id === id)?.name ?? "All channels";
+  document.body.classList.add("in-group");
+  drawGroups();
+  loadChannels();
+}
+
+const match = () => ({group: group ?? "", q: $("channel-search").value.trim(), show: $("show").value});
+
+async function loadChannels(more) {
+  const mine = ++request;
+  const query = new URLSearchParams({...match(), offset: more ? loaded : 0});
+  let page;
+  try { page = await api("channels?" + query); } catch { return; }
+  if (mine !== request) return;
+  const list = $("channels");
+  if (!more) { list.replaceChildren(); list.scrollTop = 0; loaded = 0; }
+  total = page.total;
+  loaded += page.channels.length;
+  for (const c of page.channels) {
+    const row = el("label", "row" + (c.visible ? "" : " off"));
+    const logo = el(c.logo ? "img" : "span", "logo");
+    if (c.logo) {
+      logo.loading = "lazy"; logo.alt = "";
+      logo.src = "api/logo/" + encodeURIComponent(c.id);
+      logo.onerror = () => logo.style.visibility = "hidden";
+    }
+    const text = el("span", "text");
+    const name = el("span", "name", c.name);
+    text.append(name);
+    if (c.new) text.append(el("span", "new", "New"));
+    if (group === null) text.append(el("div", "sub", c.group));
+    const play = el("button", "", "Watch");
+    play.type = "button";
+    play.setAttribute("aria-label", `Watch ${c.name}`);
+    play.onclick = (event) => { event.preventDefault(); watch(c.id); };
+    row.append(logo, text, play, toggle(c.visible, "", (input) => {
+      row.classList.toggle("off", !input.checked);
+      change("channels", {ids: [c.id], enabled: input.checked});
+    }));
+    list.append(row);
+  }
+  if (!total) list.append(el("div", "empty", !groups.length
+    ? "Channels appear here once the VPN is connected and the playlist has loaded."
+    : "No channel matches that."));
+  for (const b of document.querySelectorAll("[data-channels]")) b.disabled = !total;
+}
+
+$("channels").onscroll = (event) => {
+  const list = event.target;
+  if (loaded < total && list.scrollTop + list.clientHeight > list.scrollHeight - 800 && !list.busy) {
+    list.busy = true;
+    loadChannels(true).finally(() => list.busy = false);
+  }
+};
+let typing;
+$("channel-search").oninput = () => { clearTimeout(typing); typing = setTimeout(loadChannels, 200); };
+$("show").onchange = () => loadChannels();
+$("group-search").oninput = drawGroups;
+$("back").onclick = () => document.body.classList.remove("in-group");
+
+for (const button of document.querySelectorAll("[data-groups]")) button.onclick = async () => {
+  const enabled = button.dataset.groups === "true";
+  await change("groups", {enabled}, `All groups turned ${enabled ? "on" : "off"}`);
+  loadChannels();
+};
+for (const button of document.querySelectorAll("[data-channels]")) button.onclick = async () => {
+  const enabled = button.dataset.channels === "true";
+  await change("channels", {match: match(), enabled},
+    `${number.format(total)} ${total === 1 ? "channel" : "channels"} turned ${enabled ? "on" : "off"}`);
+  loadChannels();
+};
+$("toast").lastElementChild.onclick = async () => {
+  $("toast").hidden = true;
+  await change("undo", {});
+  loadChannels();
+};
+$("refresh").onclick = async () => { await api("refresh", {}); setTimeout(loadStatus, 300); };
+$("reconnect").onclick = async () => { await api("reconnect", {}); setTimeout(loadStatus, 300); };
+
+$("show-player").onclick = () => {
+  if (!status) return;
+  const {port} = status.player;
+  $("tm-server").textContent = port ? `http://${location.hostname}:${port}` : "Port is switched off";
+  $("tm-note").textContent = "If you opened Home Assistant from outside your home, use its local IP address for the server instead.";
+  $("player-dialog").showModal();
+};
+async function receivers(body) {
+  let answer;
+  try {
+    const response = await fetch("api/receivers", body && {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+    });
+    answer = await response.json();
+  } catch { answer = {error: "The app is not responding"}; }
+  if (answer.error) {
+    $("receivers-note").textContent = answer.error + ".";
+    return false;
+  }
+  $("receivers-note").textContent = answer.length ? ""
+    : "Home Assistant has no cast receivers with a screen. Add them with its Google Cast integration.";
+  if (!body) $("receivers").replaceChildren(...answer.map((r) => {
+    const row = el("label", "row"), text = el("span", "text");
+    text.append(el("span", "name", r.name),
+      el("div", "sub", [r.area, r.ready ? "" : "not reachable now"].filter(Boolean).join(", ")));
+    row.append(text, toggle(r.on, "", async (input) => {
+      input.disabled = true;
+      if (!await receivers({id: r.id, on: input.checked})) input.checked = !input.checked;
+      input.disabled = false;
+      window.refreshPlayers?.();
+    }));
+    return row;
+  }));
+  return true;
+}
+$("show-receivers").onclick = () => {
+  $("receivers").replaceChildren();
+  $("receivers-note").textContent = "Looking for receivers";
+  $("receivers-dialog").showModal();
+  receivers();
+};
+$("show-phrases").onclick = () => {
+  $("phrases").value = (status?.phrases ?? []).join("\n");
+  $("phrases-dialog").showModal();
+};
+$("save-phrases").onclick = async () => {
+  $("phrases-dialog").close();
+  await change("phrases", {phrases: $("phrases").value.split("\n")}, "Always hide list saved");
+  loadChannels();
+};
+for (const button of document.querySelectorAll("[data-close]")) {
+  button.onclick = () => button.closest("dialog").close();
+}
+
+loadStatus(); loadGroups(); loadChannels();
+setInterval(loadStatus, 5000);
+</script>
+<script src="static/player.js"></script>
+<script src="static/record.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+name: Xtream Multicast
+version: "1.0.0"
+slug: xtream_multicast
+description: Sends the channel playing in Xtream Tunnel to your network as multicast
+url: https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/xtream-multicast
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+init: true
+host_network: true

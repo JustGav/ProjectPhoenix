@@ -16,7 +16,7 @@ This repository holds the built firmware, the apps, the ESP32 probe firmware and
 
 **Have an Android TV box?** [SendSpin TV Source](AndroidTV/README.md) sends its sound to SendSpin speakers, including the ZP100.
 
-**Have Home Assistant?** [Penny](HomeAssistant/penny/README.md) is an assistant you chat with, which controls your home and can play Music Assistant on your speakers. Add this repository to Home Assistant's app store to install it. You can also talk to her from a [Windows PC](HomeAssistant/penny-listener/README.md) or an [Android phone](HomeAssistant/penny-android/README.md). The same repository has [The Peeps](HomeAssistant/the-peeps/README.md), two voices that answer questions about your home and argue about it, in strong language.
+**Have Home Assistant?** [Penny](HomeAssistant/penny/README.md) is an assistant you chat with, which controls your home and can play Music Assistant on your speakers. Add this repository to Home Assistant's app store to install it. You can also talk to her from a [Windows PC](HomeAssistant/penny-listener/README.md) or an [Android phone](HomeAssistant/penny-android/README.md). [Xtream Tunnel](HomeAssistant/xtream-tunnel/README.md) puts your own Xtream TV service on every screen through a VPN, with a TV guide and recordings. The same repository has [The Peeps](HomeAssistant/the-peeps/README.md), two voices that answer questions about your home and argue about it, in strong language.
 
 ![Project Phoenix dashboard](docs/images/dashboard-overview.png)
 
@@ -63,6 +63,8 @@ HomeAssistant/
   penny-listener/  Hey Penny, a Windows program to talk to her by voice
   penny-android/   her Android app: the APK and its instructions
   the-peeps/  The Peeps, a Home Assistant app: two voices that answer you and argue
+  xtream-tunnel/     Xtream Tunnel, a Home Assistant app: TV through a VPN, with a guide and recordings
+  xtream-multicast/  its helper, which sends channels to your network as multicast
 repository.yaml  lets Home Assistant's app store read this repository
 docs/images/  wiring diagrams and dashboard screenshots used in this README
 ```

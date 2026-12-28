@@ -1,0 +1,88 @@
+name: Xtream Tunnel
+version: "0.16.0"
+slug: xtream_tunnel
+description: Sends your Xtream TV service through Private Internet Access, with a channel list you can edit
+url: https://github.com/JustGav/ProjectPhoenix/tree/main/HomeAssistant/xtream-tunnel
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:television-guide
+panel_title: TV Channels
+privileged:
+  - NET_ADMIN
+ports:
+  8780/tcp: 8780
+ports_description:
+  8780/tcp: Xtream server for your TV player
+tmpfs: true
+hassio_api: true
+homeassistant_api: true
+timeout: 30
+map:
+  - type: media
+    read_only: false
+    path: /ha_media
+watchdog: http://[HOST]:[PORT:8780]/healthz
+backup_exclude:
+  - "cache/*"
+options:
+  pia_username: ""
+  pia_password: ""
+  pia_region: uk
+  provider_url: ""
+  provider_username: ""
+  provider_password: ""
+  max_connections: 0
+  buffer_seconds: 3
+  retry_attempts: 5
+  record_early: 1
+  record_late: 2
+  multicast_address: 239.255.80.1
+  multicast_port: 5004
+  multicast_ttl: 1
+  multicast_interface: ""
+  refresh_hours: 6
+  show_new_groups: true
+  hide_duplicates: true
+  local_bbc: ""
+  local_itv: ""
+  extra_guide_url: ""
+  extra_guide_groups: ""
+  include_vod: true
+  proxy_logos: true
+  verify_ssl: true
+  user_agent: ""
+  assistant_app: ""
+schema:
+  pia_username: str
+  pia_password: password
+  pia_region: str
+  provider_url: str
+  provider_username: str?
+  provider_password: password?
+  max_connections: int(0,50)
+  buffer_seconds: int(0,30)
+  retry_attempts: int(0,50)
+  record_early: int(0,30)
+  record_late: int(0,60)
+  multicast_address: match(^2(2[4-9]|3[0-9])(\.[0-9]{1,3}){3}$)
+  multicast_port: int(1024,65535)
+  multicast_ttl: int(1,32)
+  multicast_interface: str?
+  refresh_hours: int(1,168)
+  show_new_groups: bool
+  hide_duplicates: bool
+  local_bbc: str?
+  local_itv: str?
+  extra_guide_url: str?
+  extra_guide_groups: str?
+  include_vod: bool
+  proxy_logos: bool
+  verify_ssl: bool
+  user_agent: str?
+  assistant_app: str?

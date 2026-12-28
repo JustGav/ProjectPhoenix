@@ -1,0 +1,13 @@
+Home Assistant builds this app on your own machine. The projects below are downloaded while it does,
+and are not in this folder. Each keeps its own licence.
+
+Python              PSF-2.0              https://www.python.org
+aiohttp             Apache-2.0 and MIT   https://github.com/aio-libs/aiohttp
+aiodns, pycares     MIT                  https://github.com/aio-libs
+hls.js              Apache-2.0           https://github.com/video-dev/hls.js
+FFmpeg              GPL-2.0 or later     https://ffmpeg.org
+WireGuard tools     GPL-2.0              https://www.wireguard.com
+iproute2            GPL-2.0              https://wiki.linuxfoundation.org/networking/iproute2
+Alpine Linux        various              https://alpinelinux.org
+
+app/pia_ca.crt is the certificate that Private Internet Access publishes for checking its servers.

@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV guide</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f7, #111618);
+  --panel: light-dark(#ffffff, #1a2124);
+  --line: light-dark(#dbe1e4, #2c363a);
+  --text: light-dark(#182124, #e6ecee);
+  --muted: light-dark(#5a686e, #96a5ab);
+  --accent: light-dark(#0b6e80, #56bccd);
+  --airing: light-dark(#d9ecef, #21404a);
+  --now: light-dark(#c03a24, #ff8a73);
+  --star: light-dark(#a86400, #f2bd4b);
+  --names: 220px;
+  --minute: 5px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100dvh; display: flex; flex-direction: column;
+  background: var(--bg); color: var(--text);
+  font: 14px/1.35 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+button, input, select { font: inherit; color: inherit; }
+button, select, input[type=search] {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 12px; min-height: 38px;
+}
+button { cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+form {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 10px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+#search { flex: 1 1 180px; min-width: 0; }
+#group { max-width: 220px; }
+.times { display: flex; gap: 8px; }
+label { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 38px; }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+
+#scroller { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+#grid { position: relative; width: calc(var(--names) + var(--minute) * 360); }
+.row { display: flex; height: 58px; border-bottom: 1px solid var(--line); }
+.channel {
+  position: sticky; left: 0; z-index: 2; flex: none; width: var(--names);
+  display: flex; align-items: center; gap: 10px; padding: 0 10px;
+  background: var(--panel); border-right: 1px solid var(--line);
+}
+.channel img { width: 40px; height: 30px; object-fit: contain; flex: none; }
+.channel .play { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; gap: 10px;
+  border: 0; border-radius: 0; background: none; padding: 0; text-align: left; white-space: normal; height: 100%; }
+.channel .play:hover span { color: var(--accent); }
+.channel .star { flex: none; width: 32px; height: 40px; min-height: 0; margin-right: -6px; padding: 0; border: 0; background: none;
+  display: grid; place-items: center; color: var(--muted); }
+.star svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.channel .star:hover, .channel .star[aria-pressed=true] { color: var(--star); }
+.star[aria-pressed=true] svg { fill: currentColor; }
+.channel span {
+  overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.group { position: sticky; top: 34px; z-index: 3; height: 32px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.group h2 { position: sticky; left: 0; width: max-content; max-width: 100vw; margin: 0; padding: 6px 10px; font-size: 14px; line-height: 20px; }
+.group span { color: var(--muted); font-weight: 400; margin-left: 8px; }
+.shows { position: relative; flex: 1; }
+.show {
+  position: absolute; top: 0; bottom: 0; overflow: hidden; text-align: left;
+  border: 0; border-right: 1px solid var(--line); border-radius: 0; background: none;
+  padding: 6px 10px; min-height: 0; line-height: 1.35;
+}
+.show:hover { background: var(--line); }
+.show.airing { background: var(--airing); }
+.show div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.show .time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.show.planned .time::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--now); }
+.none { padding: 20px 10px; color: var(--muted); position: sticky; left: var(--names); width: max-content; }
+#hours { position: sticky; top: 0; z-index: 4; height: 34px; background: var(--panel); }
+#hours .channel { font-weight: 600; }
+#hours time { position: absolute; top: 8px; padding-left: 10px; font-variant-numeric: tabular-nums; }
+#now { position: absolute; top: 34px; bottom: 0; width: 2px; background: var(--now); z-index: 1; pointer-events: none; }
+#message { padding: 32px 16px; max-width: 56ch; color: var(--muted); }
+dialog {
+  width: min(480px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--text); padding: 20px; line-height: 1.5;
+}
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog h2 { margin: 0 0 4px; font-size: 18px; }
+dialog p { margin: 0 0 12px; }
+dialog .when { color: var(--muted); }
+dialog button { float: right; margin-left: 8px; }
+@media (max-width: 600px) {
+  :root { --names: 112px; --minute: 4px; }
+  .channel { padding: 0 6px; font-size: 13px; gap: 2px; }
+  .channel img { display: none; }
+  #group { flex: 1 1 140px; max-width: none; }
+}
+</style>
+</head>
+<body>
+<form>
+  <select id="group" aria-label="Group"><option value="">All groups</option></select>
+  <input type="search" id="search" placeholder="Find a channel or programme" aria-label="Find a channel or programme">
+  <div class="times">
+    <button type="button" id="earlier">Earlier</button>
+    <button type="button" id="live">Now</button>
+    <button type="button" id="later">Later</button>
+    <button type="button" id="recordings">Recordings</button>
+  </div>
+  <label><input type="checkbox" id="favourites"> My favourites</label>
+  <label><input type="checkbox" id="listed" checked> Only channels with listings</label>
+  <label><input type="checkbox" id="unique" checked> Hide duplicates</label>
+</form>
+<div id="scroller">
+  <div id="grid">
+    <div id="hours" class="row"><div class="channel" id="day"></div><div class="shows"></div></div>
+    <div id="now" hidden></div>
+    <div id="rows"></div>
+  </div>
+  <div id="message" hidden></div>
+</div>
+<dialog id="details">
+  <h2></h2><p class="when"></p><p class="subtitle"></p><p class="about"></p>
+  <button type="button" class="close">Close</button>
+  <button type="button" class="watch">Watch channel</button>
+  <button type="button" class="record">Record</button>
+</dialog>
+
+<script>
+// The dashboard card passes on Home Assistant's light or dark setting.
+const theme = new URLSearchParams(location.search).get("theme");
+if (theme === "dark" || theme === "light") document.documentElement.style.colorScheme = theme;
+
+const $ = (id) => document.getElementById(id);
+const HOURS = 6, STEP = 3 * 3600;
+const clock = new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit"});
+const day = new Intl.DateTimeFormat("en-GB", {weekday: "short", day: "numeric", month: "short"});
+const time = (s) => clock.format(s * 1000);
+const nowish = () => Math.floor(Date.now() / 1000 / 1800) * 1800 - 1800;
+let start = nowish(), following = true, loaded = 0, total = 0, lastGroup = null, request = 0, busy = false;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+const place = (minutes) => `calc(var(--minute) * ${minutes})`;
+
+function drawHours() {
+  const shows = $("hours").lastElementChild;
+  shows.replaceChildren();
+  for (let i = 0; i < HOURS * 2; i++) {
+    const mark = el("time", "", time(start + i * 1800));
+    mark.style.left = place(i * 30);
+    shows.append(mark);
+  }
+  $("day").textContent = day.format(start * 1000);
+  drawNow();
+}
+
+function drawNow() {
+  const now = Date.now() / 1000, minutes = (now - start) / 60;
+  $("now").hidden = minutes < 0 || minutes > HOURS * 60;
+  $("now").style.left = `calc(var(--names) + var(--minute) * ${minutes})`;
+  for (const show of document.querySelectorAll(".show")) {
+    show.classList.toggle("airing", show.from <= now && show.to > now);
+    show.classList.toggle("planned", show.channel.recordings.some((r) => r[0] === show.from));
+  }
+}
+
+function details(c, programme) {
+  const {id, name: channel} = c, [from, to, title, subtitle, about] = programme;
+  const box = $("details");
+  box.querySelector("h2").textContent = title;
+  box.querySelector(".when").textContent = `${channel}, ${day.format(from * 1000)}, ${time(from)} to ${time(to)}`;
+  box.querySelector(".subtitle").textContent = subtitle;
+  box.querySelector(".subtitle").hidden = !subtitle;
+  box.querySelector(".about").textContent = about || "No description.";
+  box.querySelector(".watch").onclick = () => { box.close(); watch(id); };
+  const planned = c.recordings.find((r) => r[0] === from), record = box.querySelector(".record");
+  record.hidden = to * 1000 <= Date.now();
+  record.textContent = !planned ? "Record" : planned[2] === "recording" ? "Recording now" : "Will be recorded";
+  record.onclick = () => { box.close(); askRecord({id, name: channel, programme, planned}); };
+  box.showModal();
+}
+
+function star(c) {
+  const node = el("button", "star");
+  node.type = "button";
+  node.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/></svg>';
+  const show = () => {
+    node.setAttribute("aria-pressed", c.favourite);
+    node.setAttribute("aria-label", `Favourite ${c.name}`);
+    node.title = c.favourite ? "Remove from my favourites" : "Add to my favourites";
+  };
+  node.onclick = async () => {
+    c.favourite = !c.favourite;
+    show();
+    node.disabled = true;
+    try {
+      const response = await fetch("api/favourites", {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: c.id, on: c.favourite}),
+      });
+      if (!response.ok) throw new Error(response.status);
+    } catch {
+      c.favourite = !c.favourite;
+      show();
+      node.title = "That was not saved. Check that Xtream Tunnel is running.";
+    }
+    node.disabled = false;
+  };
+  show();
+  return node;
+}
+
+function drawRow(c) {
+  const row = el("div", "row"), name = el("div", "channel"), shows = el("div", "shows");
+  const play = el("button", "play");
+  play.type = "button";
+  play.onclick = () => watch(c.id);
+  name.append(play, star(c));
+  if (c.logo) {
+    const logo = el("img");
+    logo.loading = "lazy"; logo.alt = "";
+    logo.src = "api/logo/" + encodeURIComponent(c.id);
+    logo.onerror = () => logo.remove();
+    play.append(logo);
+  }
+  const label = el("span", "", c.name);
+  play.title = `Watch ${c.name}`;
+  if (c.copies.length) play.title += `\nAlso available: ${c.copies.join(", ")}`;
+  play.append(label);
+  const end = start + HOURS * 3600;
+  let edge = start;
+  for (const programme of c.programmes) {
+    // Listings sometimes overlap; the later one gives way.
+    const from = Math.max(programme[0], edge), to = Math.min(programme[1], end);
+    if (to <= from) continue;
+    edge = to;
+    const show = el("button", "show");
+    show.type = "button";
+    show.from = programme[0]; show.to = programme[1];
+    show.style.left = place((from - start) / 60);
+    show.style.width = place((to - from) / 60);
+    show.channel = c;
+    show.title = `${programme[2]}, ${time(programme[0])} to ${time(programme[1])}`;
+    show.append(el("div", "", programme[2]), el("div", "time", `${time(programme[0])} to ${time(programme[1])}`));
+    show.onclick = () => details(c, programme);
+    shows.append(show);
+  }
+  if (!shows.children.length) shows.append(el("div", "none", "No listings"));
+  row.append(name, shows);
+  return row;
+}
+
+function message(text) {
+  $("message").textContent = text;
+  $("message").hidden = !text;
+}
+
+async function load(more) {
+  const mine = ++request;
+  busy = true;
+  const query = new URLSearchParams({
+    start, offset: more ? loaded : 0, group: $("group").value,
+    q: $("search").value.trim(), listed: $("listed").checked ? 1 : 0,
+    copies: $("unique").checked ? 0 : 1, favourites: $("favourites").checked ? 1 : 0,
+  });
+  let page;
+  try {
+    const response = await fetch("api/guide?" + query);
+    if (!response.ok) throw new Error(response.status);
+    page = await response.json();
+  } catch {
+    if (mine === request) {
+      busy = false;
+      if (!more) { $("rows").replaceChildren(); message("The guide could not be loaded. Check that Xtream Tunnel is running, then press Now."); }
+    }
+    return;
+  }
+  if (mine !== request) return;
+  busy = false;
+  if (!more) { $("rows").replaceChildren(); $("scroller").scrollTop = 0; loaded = 0; lastGroup = null; }
+  total = page.total;
+  loaded += page.channels.length;
+  for (const c of page.channels) {
+    if (c.group !== lastGroup) {
+      lastGroup = c.group;
+      const bar = el("div", "group"), title = el("h2", "", c.group);
+      title.append(el("span", "", c.group_size === 1 ? "1 channel" : `${c.group_size} channels`));
+      bar.append(title);
+      $("rows").append(bar);
+    }
+    $("rows").append(drawRow(c));
+  }
+  drawHours();
+  message(total ? "" : !page.ready ? "The guide is still being prepared. Try again in a minute."
+    : $("favourites").checked && !page.favourites ? "You have no favourites yet. Untick My favourites, then press the star beside a channel to add it."
+    : $("search").value.trim() ? "Nothing matches that at this time."
+    : $("favourites").checked ? "None of your favourites are in this group."
+    : "No listings at this time for these channels.");
+}
+
+// What is recorded may have changed, so mark the listings again.
+window.refreshGuide = async () => {
+  try {
+    const {recordings} = await (await fetch("api/recordings")).json();
+    const waiting = recordings.filter((r) => r.state === "upcoming" || r.state === "recording");
+    for (const c of new Set([...document.querySelectorAll(".show")].map((s) => s.channel))) {
+      c.recordings = waiting.filter((r) => r.channel === c.id).map((r) => [r.start, r.id, r.state]);
+    }
+    drawNow();
+  } catch { /* tried again in a minute */ }
+};
+setInterval(() => refreshGuide(), 60000);
+
+async function loadGroups() {
+  try {
+    const groups = await (await fetch("api/groups")).json();
+    const chosen = $("group").value || localStorage.getItem("tv-guide-group") || "";
+    $("group").replaceChildren(new Option("All groups", ""),
+      ...groups.filter((g) => g.visible).map((g) => new Option(g.name, g.id)));
+    $("group").value = chosen;
+    if ($("group").selectedIndex < 0) $("group").value = "";
+  } catch { /* the guide request reports the problem */ }
+}
+
+function move(to, follow) {
+  start = to; following = follow;
+  $("scroller").scrollLeft = 0;
+  load();
+}
+$("earlier").onclick = () => move(start - STEP, false);
+$("later").onclick = () => move(start + STEP, false);
+$("live").onclick = () => move(nowish(), true);
+$("group").onchange = () => { localStorage.setItem("tv-guide-group", $("group").value); load(); };
+$("recordings").onclick = () => { location.href = "recordings" + location.search; };
+$("listed").onchange = $("unique").onchange = () => load();
+function favouritesOnly() {  // favourites always show, listed or not
+  const only = $("favourites").checked;
+  $("listed").disabled = $("unique").disabled = only;
+  localStorage.setItem("tv-guide-favourites", only ? 1 : "");
+}
+$("favourites").checked = !!localStorage.getItem("tv-guide-favourites");
+$("favourites").onchange = () => { favouritesOnly(); load(); };
+favouritesOnly();
+let typing;
+$("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => load(), 250); };
+document.querySelector("form").onsubmit = (event) => event.preventDefault();
+$("scroller").onscroll = () => {
+  const s = $("scroller");
+  if (!busy && loaded < total && s.scrollTop + s.clientHeight > s.scrollHeight - 800) load(true);
+};
+$("details").querySelector(".close").onclick = () => $("details").close();
+$("details").onclick = (event) => { if (event.target === $("details")) $("details").close(); };
+
+setInterval(() => {
+  drawNow();
+  // Roll forward when left open, but not while someone is reading further down.
+  if (following && nowish() !== start && $("scroller").scrollTop < 60 && !document.querySelector("dialog[open]")) move(nowish(), true);
+}, 30000);
+drawHours();
+loadGroups().then(() => load());
+</script>
+<script src="static/player.js"></script>
+<script src="static/record.js"></script>
+</body>
+</html>
