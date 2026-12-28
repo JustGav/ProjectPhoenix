@@ -227,6 +227,8 @@ def main():
         "HOMEASSISTANT_URL": f"{settings.SUPERVISOR}/core",
         "HOMEASSISTANT_TOKEN": os.environ.get("SUPERVISOR_TOKEN", ""),
         "HA_MCP_DISABLE_SETTINGS_UI": "true",
+        # The home may have ha-mcp's component in any version, or none, so do without what it lacks.
+        "LEGACY_COMPONENT_FALLBACK": "true",
         "HA_MCP_CONFIG_DIR": str(settings.DATA / "ha-mcp"),
         "PYTHONPATH": str(settings.APP),
         "HARNESS2_RUNS_DIR": str(settings.LEARNING / "work"),

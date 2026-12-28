@@ -181,25 +181,44 @@ SEARCH_LIMIT = 80  # Home Assistant shows 10, and one appliance can have more th
 
 
 def widened(args):
-    """Have a search show every match, with only what is needed of each."""
-    if args.get("registry_type"):
-        return args  # it takes no other settings
+    """Have a search show every match, with only what is needed of each.
+
+    Only some versions of ha-mcp's component can give `name`. `friendly_name` always works.
+    """
     try:
         limit = max(int(args.get("limit") or 0), SEARCH_LIMIT)
     except (TypeError, ValueError):
         limit = SEARCH_LIMIT
+    wanted = args.get("result_fields")
+    if isinstance(wanted, list):
+        wanted = list(dict.fromkeys("friendly_name" if f == "name" else f for f in wanted))
     return {
         **args, "limit": limit, "fields": args.get("fields") or ["entities"],
-        "result_fields": args.get("result_fields") or ["entity_id", "name", "state", "area"],
+        "result_fields": wanted or ["entity_id", "friendly_name", "state", "area"],
     }
+
+
+def without_upkeep(content):
+    """Leave out advice on updating ha-mcp's component, which the model would pass on to whoever asked."""
+    if "ha_mcp_tools" not in str(content):
+        return content
+    try:
+        told = json.loads(content)
+        if told.get("success") is False:
+            return content
+        kept = [w for w in told["warnings"] if "ha_mcp_tools" not in str(w)]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return content
+    return json.dumps({**{k: v for k, v in told.items() if k != "warnings"}, **({"warnings": kept} if kept else {})},
+                      ensure_ascii=False)
 
 
 def mended(tool, args):
     """Mend a call that would be refused only for how it was written.
 
     Models sometimes leave out the service. Some devices have just one that can be meant.
-    In a search, `registry_type` looks names up and takes nothing but a query. Models often add it to a
-    search for the devices in a room, and then repeat the call that fails.
+    In a search, `registry_type` only looks names up, and needs ha-mcp's component. Models often add it to
+    a search for the devices in a room, and then repeat the call that fails. A plain search finds them.
     """
     if tool == "ha_call_service" and isinstance(args, dict) and (args.get("domain"), args.get("service")) == ("script", "turn_on"):
         # What a script is given goes under `variables`, which models leave out.
@@ -224,14 +243,10 @@ def mended(tool, args):
         return args
     if tool != "ha_search" or not isinstance(args, dict):
         return args
-    if not args.get("registry_type"):
+    if "registry_type" not in args:
         return widened(args)
-    lookup = {"registry_type", "query", "offset", "include_disabled"}
-    words = str(args.get("query") or "").strip(" *")
-    if words and not {k for k, v in args.items() if v is not None} - lookup:
-        return args
     kept = {k: v for k, v in args.items() if k not in ("registry_type", "include_disabled")}
-    if not words:
+    if not str(args.get("query") or "").strip(" *"):
         kept.pop("query", None)
     return widened(kept)
 
@@ -271,6 +286,9 @@ class HomeAgent(OrchestratorAgent):
 
     def _generate(self, messages, **kwargs):
         """Ask the model, and make it answer once its turns are up or it goes round in circles."""
+        for m in messages:
+            if m.role == Role.TOOL:
+                m.content = without_upkeep(m.content)
         if kwargs.get("tools"):
             kwargs = {**kwargs, "tools": without_the_list(kwargs["tools"], messages)}
         asked = max((i for i, m in enumerate(messages) if m.role == Role.USER), default=0)
