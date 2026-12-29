@@ -589,6 +589,59 @@ static void input_block(struct zdsp *z, u16 addr, u16 len)
 	}
 }
 
+/* ---------- valve warmth ---------- */
+
+static s32 warm_clamp(s32 v, s32 max)
+{
+	return v < 0 ? 0 : v > max ? max : v;
+}
+
+void zdsp_set_warm(struct zdsp *z, s32 k2, s32 k3, s32 kl)
+{
+	struct zdsp_warm *w = &z->warm;
+
+	k2 = warm_clamp(k2, ZDSP_WARM_MAX);
+	k3 = warm_clamp(k3, ZDSP_WARM_MAX3);
+	kl = warm_clamp(kl, ZDSP_WARM_MAX3);
+	if (k2 == w->k2 && k3 == w->k3 && kl == w->kl)
+		return;
+	if (!w->on)
+		memset(w->ch, 0, sizeof(w->ch));
+	w->k2 = k2;
+	w->k3 = k3;
+	w->kl = kl;
+	w->gain = 128 * 4096 / (4096 + k2);
+	w->on = k2 || k3 || kl;
+}
+
+/* Integer only (the kernel has no FPU). Every product fits in 32 bits: the
+ * states never exceed full scale (2^23), the correction is at most 2^20.4. */
+s16 zdsp_warm_sample(struct zdsp_warm *w, int ch, s16 in)
+{
+	s32 x = (s32)in * 256, h, l, sq, y;
+
+	w->ch[ch].h1 += ((x - w->ch[ch].h1) >> 7) * 74;		/* 6 kHz, twice */
+	w->ch[ch].h2 += ((w->ch[ch].h1 - w->ch[ch].h2) >> 7) * 74;
+	w->ch[ch].l += (x - w->ch[ch].l) >> 6;			/* 110 Hz */
+	h = w->ch[ch].h2 >> 8;
+	l = w->ch[ch].l >> 8;
+
+	sq = h * h;						/* Q30 */
+	w->ch[ch].dc += (sq - w->ch[ch].dc) >> 11;		/* 3.4 Hz */
+	y = x + (((sq - w->ch[ch].dc) >> 11) * w->k2 >> 8);
+	y -= (((sq >> 15) * h) >> 15) * w->k3 >> 4;
+	y -= ((((l * l) >> 15) * l) >> 15) * w->kl >> 4;
+
+	y = y * w->gain + w->ch[ch].err;			/* Q30 */
+	w->ch[ch].err = y & 0x7fff;
+	y >>= 15;
+	if (y > 32767 || y < -32768) {
+		w->ch[ch].err = 0;
+		y = y < 0 ? -32768 : 32767;
+	}
+	return (s16)y;
+}
+
 /* Write n bytes (even) from the ring tail into DSP memory at addr. */
 static void ring_to_dsp(struct zdsp *z, u16 addr, u32 n)
 {
@@ -603,6 +656,19 @@ static void ring_to_dsp(struct zdsp *z, u16 addr, u32 n)
 		if (span > words)
 			span = words;
 		words -= span;
+		if (z->warm.on) {
+			int ch = (z->ring_tail >> 1) & 1;
+
+			z->ring_tail += span * 2;
+			while (span--) {
+				s16 v = (s16)(p[0] | (p[1] << 8));
+
+				z->wr(z->hw, ZDSP_HPID_INC, (u16)zdsp_warm_sample(&z->warm, ch, v));
+				ch ^= 1;
+				p += 2;
+			}
+			continue;
+		}
 		z->ring_tail += span * 2;
 		while (span--) {
 			z->wr(z->hw, ZDSP_HPID_INC, (u16)(p[0] | (p[1] << 8)));

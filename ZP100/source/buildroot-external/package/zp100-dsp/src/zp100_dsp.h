@@ -63,6 +63,16 @@ struct zp100_dsp_eq10 {
 	int16_t coef[ZP100_DSP_EQ10_BANDS][5];
 };
 
+/*
+ * Valve warmth: harmonics added to everything that is played, before the DSP
+ * and its volume (see struct zdsp_warm in zp100_dsp_core.h). Q12 factors of
+ * the squared, cubed and low-frequency cubed signal; 0..255, 0..511, 0..511.
+ * All 0 = off. Drivers without it: ENOTTY.
+ */
+struct zp100_dsp_warm {
+	int32_t k2, k3, kl;
+};
+
 #define ZP100_DSP_IOC		'Z'
 #define ZP100_DSP_FLUSH		_IO(ZP100_DSP_IOC, 2)	/* drop queued PCM */
 #define ZP100_DSP_DRAIN		_IO(ZP100_DSP_IOC, 3)	/* wait until played */
@@ -77,6 +87,7 @@ struct zp100_dsp_eq10 {
 #define ZP100_DSP_SET_VOLUME	_IOW(ZP100_DSP_IOC, 22, struct zp100_dsp_volume)
 #define ZP100_DSP_SET_EQ	_IOW(ZP100_DSP_IOC, 70, struct zp100_dsp_eq)
 #define ZP100_DSP_SET_EQ10	_IOW(ZP100_DSP_IOC, 71, struct zp100_dsp_eq10)
+#define ZP100_DSP_SET_WARM	_IOW(ZP100_DSP_IOC, 72, struct zp100_dsp_warm)
 #define ZP100_DSP_RAW_CMD	_IOWR(ZP100_DSP_IOC, 64, struct zp100_dsp_cmd)	/* CAP_SYS_ADMIN */
 
 #endif

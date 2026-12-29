@@ -10,7 +10,7 @@ test: test/test_core
 	./test/test_core $(FW)
 
 test/test_core: test/test_core.c zp100_dsp_core.c zp100_dsp_core.h zp100_dsp_eq_code.h
-	$(HOSTCC) -O1 -g -Wall -Wextra -Werror -I. -o $@ test/test_core.c zp100_dsp_core.c
+	$(HOSTCC) -O1 -g -Wall -Wextra -Werror -I. -o $@ test/test_core.c zp100_dsp_core.c -lm
 
 clean:
 	rm -f test/test_core *.o *.ko *.mod *.mod.c .*.cmd modules.order Module.symvers

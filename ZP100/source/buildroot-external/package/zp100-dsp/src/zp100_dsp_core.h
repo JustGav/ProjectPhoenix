@@ -132,6 +132,35 @@ struct zdsp_fw {
 #define ZDSP_EQ_BUF_R		0x26fc	/* stock right block buffer */
 #define ZDSP_EQ_COEFS		5
 
+/*
+ * Valve warmth: a harmonic stage run by the SH-4 on the PCM on its way from
+ * the host ring to the DSP, so every source passes through it (the line-in
+ * monitor too) and the DSP's volume comes after it. It adds no delay. Off, the
+ * samples are untouched.
+ *
+ *   h = x below about 6 kHz,  l = x below about 110 Hz
+ *   y = g * (x + k2*(h*h - mean) - k3*h^3 - kl*l^3)
+ *
+ * h*h gives the second harmonic of a single-ended triode stage, h^3 the third
+ * of the push-pull output stage and l^3 the output transformer's core at low
+ * frequencies. All grow with level. Only h is shaped, so the harmonics of the
+ * top octaves, which would fold back below 22 kHz, are never made. g leaves
+ * room for the asymmetric peak. k2, k3 and kl are Q12.
+ */
+#define ZDSP_WARM_MAX		255	/* k2 (0.062) */
+#define ZDSP_WARM_MAX3		511	/* k3 and kl (0.125) */
+
+struct zdsp_warm {
+	int on;
+	s32 k2, k3, kl;
+	s32 gain;		/* Q7 */
+	struct {
+		s32 h1, h2, l;	/* low-pass states, Q23 */
+		s32 dc;		/* mean of h*h, Q30 */
+		s32 err;	/* output rounding carried to the next sample */
+	} ch[2];
+};
+
 struct zdsp_stats {
 	u32 bytes_to_dsp;
 	u32 chunks;
@@ -198,6 +227,7 @@ struct zdsp {
 	int eq_installed;
 	u8 eq_on[ZDSP_EQ_BANDS];
 	s16 eq_coef[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS];
+	struct zdsp_warm warm;
 	struct zdsp_stats st;
 };
 
@@ -292,6 +322,11 @@ void zdsp_set_eq(struct zdsp *z, const u8 on[ZDSP_EQ_BANDS],
 		 const s16 coef[ZDSP_EQ_BANDS][ZDSP_EQ_COEFS]);
 /* Stages active in the DSP's table (0 when the patch is not installed). */
 int zdsp_eq_stages(const struct zdsp *z);
+
+/* Valve warmth. All zero = off. Values are clamped; setting the same values
+ * again keeps the filter state, so it makes no click. */
+void zdsp_set_warm(struct zdsp *z, s32 k2, s32 k3, s32 kl);
+s16 zdsp_warm_sample(struct zdsp_warm *w, int ch, s16 in);
 
 /* Volume/tone: fill cmds (max 3) with the mailbox commands to send, in
  * order, exactly as stock's ioctl 22 / ioctl 15. Returns the count. */

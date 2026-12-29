@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "zp100_dsp_core.h"
 #include "zp100_dsp_eq_code.h"
 
@@ -212,6 +213,39 @@ static int boot(struct zdsp *z, const struct zdsp_fw *fw)
 			return -3;
 	}
 	return 0;
+}
+
+/* Level of frequency f in x, in dB relative to a full-scale sine. */
+static double tone_db(const s16 *x, int n, double f)
+{
+	double re = 0, im = 0, sum = 0;
+	int i;
+
+	for (i = 0; i < n; i++) {
+		double w = 0.5 - 0.5 * cos(2 * M_PI * i / n), a = 2 * M_PI * f * i / 44100;
+
+		re += w * x[i] * cos(a);
+		im += w * x[i] * sin(a);
+		sum += w;
+	}
+	return 20 * log10(2 * sqrt(re * re + im * im) / sum / 32768 + 1e-12);
+}
+
+#define WN 44100
+static s16 wbuf[WN];
+
+/* A second of a sine through the warmth stage, after half a second to settle. */
+static void warm_sine(struct zdsp_warm *w, double f, double db)
+{
+	double a = 32767 * pow(10, db / 20);
+	int i;
+
+	for (i = -WN / 2; i < WN; i++) {
+		s16 y = zdsp_warm_sample(w, 0, (s16)lrint(a * sin(2 * M_PI * f * i / 44100)));
+
+		if (i >= 0)
+			wbuf[i] = y;
+	}
 }
 
 static u8 ring[16384];
@@ -607,6 +641,93 @@ int main(int argc, char **argv)
 		S.booted = 0;
 		CHECK(boot(&z3, &efw) == 0 && zdsp_eq_stages(&z3) == 4 && S.mem[ZDSP_EQ_DESC + 6] == ZDSP_EQ_BUF_L,
 		      "bands after reboot");
+	}
+
+	/* --- valve warmth: the values zp100d sends for mc275w --- */
+	{
+		struct zdsp w;
+		double f0, h2, h3, h2q, lo, alias = -200;
+		int k, peak = 0, busy = 0, same = 1;
+		u32 seed = 1;
+
+		zdsp_init(&w, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+		zdsp_set_warm(&w, 205, 98, 328);
+		CHECK(w.warm.on, "warm on");
+		warm_sine(&w.warm, 1000, 0);
+		f0 = tone_db(wbuf, WN, 1000);
+		h2 = tone_db(wbuf, WN, 2000) - f0;
+		h3 = tone_db(wbuf, WN, 3000) - f0;
+		CHECK(f0 > -1 && f0 < 0, "warm level %.2f dB", f0);
+		CHECK(h2 > -34 && h2 < -31, "warm 2nd harmonic %.1f dB", h2);
+		CHECK(h3 > -47 && h3 < -43, "warm 3rd harmonic %.1f dB", h3);
+		for (k = 0; k < WN; k++)
+			peak = abs(wbuf[k]) > peak ? abs(wbuf[k]) : peak;
+		CHECK(peak < 32767, "warm clips a full-scale sine: %d", peak);
+		warm_sine(&w.warm, 1000, -20);
+		h2q = tone_db(wbuf, WN, 2000) - tone_db(wbuf, WN, 1000);
+		CHECK(h2q < h2 - 18 && h2q > h2 - 22, "warm 2nd harmonic does not follow the level: %.1f dB", h2q);
+		warm_sine(&w.warm, 40, 0);
+		lo = tone_db(wbuf, WN, 120) - tone_db(wbuf, WN, 40);
+		CHECK(lo > h3 + 6, "warm bass 3rd harmonic %.1f dB", lo);
+		/* 15 kHz: 2f folds to 14.1 kHz, 3f to 900 Hz. */
+		warm_sine(&w.warm, 15000, 0);
+		alias = fmax(tone_db(wbuf, WN, 14100), tone_db(wbuf, WN, 900));
+		CHECK(alias < -55, "warm aliasing %.1f dB", alias);
+		printf("warmth: level %.2f dB, 1 kHz 2nd %.1f 3rd %.1f dB, at -20 dB 2nd %.1f dB, 40 Hz 3rd %.1f dB, 15 kHz aliases %.1f dB\n",
+		       f0, h2, h3, h2q, lo, alias);
+		/* Silence after music is silence. */
+		for (k = 0; k < 20 * 44100; k++) {
+			s16 y = zdsp_warm_sample(&w.warm, 0, 0);
+
+			if (k > 10 * 44100 && y)
+				busy++;
+		}
+		CHECK(busy == 0, "warm noise in silence: %d samples", busy);
+		/* The largest factors with full-scale noise: no wrap-around. */
+		zdsp_set_warm(&w, 9999, 9999, 9999);
+		CHECK(w.warm.k2 == ZDSP_WARM_MAX && w.warm.k3 == ZDSP_WARM_MAX3, "warm clamp");
+		for (k = 0; k < 2000000; k++) {
+			s16 x, y;
+
+			seed = seed * 1103515245u + 12345u;
+			x = (seed >> 28) & 1 ? 32767 : -32768;
+			y = zdsp_warm_sample(&w.warm, 1, x);
+			if ((x > 0) != (y > 0))
+				same = 0;
+		}
+		CHECK(same, "warm wraps around");
+
+		/* In the output path: channels keep apart, and off is bit-exact. */
+		for (k = 0; k < 2; k++) {
+			u8 *p;
+			u32 i, bad = 0, right = 0, changed = 0;
+
+			sim_reset();
+			zdsp_init(&w, NULL, sim_rd, sim_wr, ring, sizeof(ring));
+			n = make_fw(fwbuf, 0);
+			zdsp_fw_parse(fwbuf, n, &fw, err, sizeof(err));
+			CHECK(boot(&w, &fw) == 0, "warm boot");
+			zdsp_set_warm(&w, k ? 0 : 205, k ? 0 : 98, k ? 0 : 328);
+			for (i = 0; i < 2000; i++) {
+				s16 v = (s16)(20000 * sin(i * 0.1));
+
+				zdsp_ring_wspan(&w, &p);
+				p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = p[3] = 0;
+				zdsp_ring_commit(&w, 4);
+				zdsp_service(&w);
+				sim_step(100000);
+			}
+			CHECK(S.nplayed == 8000, "warm played %zu", S.nplayed);
+			for (i = 0; i < S.nplayed / 4; i++) {
+				s16 v = (s16)(20000 * sin(i * 0.1)), l = (s16)(S.played[4 * i] | S.played[4 * i + 1] << 8);
+
+				right |= S.played[4 * i + 2] | S.played[4 * i + 3];
+				changed += l != v;
+				bad += abs(l - v) > 3000;
+			}
+			CHECK(right == 0 && bad == 0, "warm channels mixed up");
+			CHECK(k ? changed == 0 : changed > 1000, "warm %s: %u samples changed", k ? "off" : "on", changed);
+		}
 	}
 
 	/* --- real extracted file --- */

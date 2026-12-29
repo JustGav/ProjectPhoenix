@@ -4,6 +4,16 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.29-1606
+
+**A valve warmth choice in the Audio Processor.** Update from the dashboard's **Firmware** card. The DSP driver changed as well as `zp100d` and the dashboard, so updating `zp100d` alone from the **Apps** card is not enough.
+
+- **McIntosh MC275 + valve warmth** is a new Audio Processor choice in the **DSP Profiles** card. It has the same tone as McIntosh MC275 and also adds 2nd and 3rd harmonics, more on loud passages and in the deep bass. It applies to everything the speaker plays. Your current choice does not change until you pick it, and the other choices still change the tone only.
+- **What it is not.** The harmonics are exaggerated so that they can be heard: up to about 2.5%, where a real MC275 stays below 0.1%. It is not a measurement or a model of one, and it has no connection to the manufacturer.
+- **CPU.** It adds about 5 to 7 points of CPU use, measured with Line In playing. It was not measured with SendSpin.
+- **API.** `/cgi-bin/api/dsp/processor` accepts `mc275w`.
+- Tested on one speaker with Line In: no underruns, timeouts or lost audio in the runs measured. Line In skipped some audio in the first minutes after a reboot, before warmth was turned on, and then stopped.
+
 ## 2026.12.24-2008
 
 **A low-delay switch for live sources such as a TV, and steadier SendSpin playback.** Update from the dashboard's **Firmware** card. Updating the SendSpin app alone gives you the steadier playback but not the switch.

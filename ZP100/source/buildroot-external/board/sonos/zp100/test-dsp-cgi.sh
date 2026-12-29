@@ -95,7 +95,7 @@ pass "load built-in preset"
 
 out=$(run_cgi GET)
 printf '%s\n' "$out" | sed '1,/^.\{0,1\}$/d' > "$WORKDIR/get.json"
-for id in flat mc275 quad2 marantz8b st70 none bw683s2 bronze50 radius90hd; do
+for id in flat mc275 mc275w quad2 marantz8b st70 none bw683s2 bronze50 radius90hd; do
 	grep -q "{\"id\":\"$id\",\"label\":\"[^\"]*\",\"eq\":\"[0-9.: -]*\"}" "$WORKDIR/get.json" || fail "voicing $id not listed: $out"
 done
 printf '%s\n' "$out" | grep -q '"processor":"flat","dest":"none"' || fail "default voicing: $out"

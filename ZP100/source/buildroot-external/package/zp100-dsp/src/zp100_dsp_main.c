@@ -682,6 +682,16 @@ static long zd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&zd.lock);
 		return ret;
 	}
+	case ZP100_DSP_SET_WARM: {
+		struct zp100_dsp_warm w;
+
+		if (copy_from_user(&w, up, sizeof(w)))
+			return -EFAULT;
+		mutex_lock(&zd.lock);
+		zdsp_set_warm(&zd.z, w.k2, w.k3, w.kl);
+		mutex_unlock(&zd.lock);
+		return 0;
+	}
 	case ZP100_DSP_RAW_CMD: {
 		struct zp100_dsp_cmd r;
 		struct zdsp_cmd c;
@@ -790,6 +800,8 @@ static int zd_proc_show(struct seq_file *m, void *v)
 		   zd.z.eq_installed ? "installed" : !eq ? "off" :
 		   zd.state == ZD_RUNNING ? "unsupported" : "pending",
 		   zdsp_eq_stages(&zd.z));
+	seq_printf(m, "warm=%s\nwarm_k=%d %d %d\n", zd.z.warm.on ? "on" : "off",
+		   zd.z.warm.k2, zd.z.warm.k3, zd.z.warm.kl);
 	seq_printf(m, "irq=%d\nirq_mode=%s\nirq_count=%lu\n", irq,
 		   zd.irq_storm ? "storm_poll" : (zd.irq_on ? (zd.irq_enabled ? "irq" : "irq_idle") : "poll"),
 		   zd.irq_count);

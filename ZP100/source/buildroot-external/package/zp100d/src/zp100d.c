@@ -909,6 +909,10 @@ struct zp100_dsp_eq10 { int32_t mask; int16_t coef[ZP100_EQ_TOTAL][5]; };
 #define ZP100_DSP_SET_EQ _IOW('Z', 70, struct zp100_dsp_eq)
 #define ZP100_DSP_SET_EQ10 _IOW('Z', 71, struct zp100_dsp_eq10)
 
+/* Valve warmth (driver ABI, Q12 factors; ENOTTY on older drivers). */
+struct zp100_dsp_warm { int32_t k2, k3, kl; };
+#define ZP100_DSP_SET_WARM _IOW('Z', 72, struct zp100_dsp_warm)
+
 #define EQ_FS 44100.0
 #define EQ_FMIN 50
 #define EQ_FMAX 16000
@@ -1092,6 +1096,7 @@ static int eq_voice(const char *kind, const char *id, struct eq_filter out[EQ_VO
 		if (!(v = strchr(i, '|'))) continue;
 		*v++ = 0;
 		if (strcmp(k, kind) != 0 || strcmp(i, id) != 0 || !(v = strchr(v, '|'))) continue;
+		if ((t = strchr(v + 1, '|'))) *t = 0;	/* the warmth field is eq_warm()'s */
 		for (t = strtok_r(v + 1, " \r\n", &sp); t && n < EQ_VOICE_MAX; t = strtok_r(NULL, " \r\n", &sp)) {
 			eq_parse(t, &out[n]);
 			if (out[n].tenths) n++;
@@ -1101,7 +1106,39 @@ static int eq_voice(const char *kind, const char *id, struct eq_filter out[EQ_VO
 	return n;
 }
 
-struct eq_result { int used, skipped, full; char processor[24], dest[24]; };
+/*
+ * The 5th field of a proc line, "h2:h3:low": per cent of 2nd and 3rd harmonic
+ * at full scale, and of 3rd harmonic from the output transformer in the deep
+ * bass. For y = x + a x^2 the 2nd harmonic is a/2, for b x^3 the 3rd is b/4.
+ */
+static void eq_warm(const char *id, struct zp100_dsp_warm *w)
+{
+	const char *path = getenv("ZP100D_DSP_VOICING");
+	char line[256], key[40], *p;
+	double h2, h3, low;
+	size_t n;
+	int k;
+	FILE *f = fopen(path && path[0] ? path : "/etc/dsp-voicing.conf", "r");
+
+	memset(w, 0, sizeof(*w));
+	if (!f) return;
+	n = (size_t)snprintf(key, sizeof(key), "proc|%s|", id);
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, key, n) != 0) continue;
+		for (p = line, k = 0; p && k < 4; k++)
+			if ((p = strchr(p, '|'))) p++;
+		if (p && sscanf(p, "%lf:%lf:%lf", &h2, &h3, &low) == 3 &&
+		    h2 >= 0 && h2 <= 3 && h3 >= 0 && h3 <= 3 && low >= 0 && low <= 3) {
+			w->k2 = (int32_t)eq_round(h2 / 100 * 2 * 4096);
+			w->k3 = (int32_t)eq_round(h3 / 100 * 4 * 4096);
+			w->kl = (int32_t)eq_round(low / 100 * 4 * 4096);
+		}
+		break;
+	}
+	fclose(f);
+}
+
+struct eq_result { const char *warm; struct zp100_dsp_warm wk; int used, skipped, full; char processor[24], dest[24]; };
 
 /*
  * Speaker, amplifier, then the user's filters, to the DSP. "ok", "unsupported"
@@ -1147,8 +1184,14 @@ static const char *dsp_push_eq(const struct eq_filter user[ZP100_EQ_BANDS], stru
 	if (r->used < ZP100_EQ_TOTAL)	/* a filter that did not fit may have left a trace */
 		memset(e.coef[r->used], 0, sizeof(e.coef[0]) * (size_t)(ZP100_EQ_TOTAL - r->used));
 	e.mask = (1 << r->used) - 1;
+	eq_warm(r->processor, &r->wk);
+	r->warm = "unavailable";
 	fd = open(ZP100_DSP_DEV, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) return "unavailable";
+	if (ioctl(fd, ZP100_DSP_SET_WARM, &r->wk) == 0)
+		r->warm = r->wk.k2 || r->wk.k3 || r->wk.kl ? "on" : "off";
+	else if (errno == ENOTTY)
+		r->warm = "unsupported";
 	rc = ioctl(fd, ZP100_DSP_SET_EQ10, &e);
 	err = errno;
 	if (rc != 0 && err == ENOTTY) {	/* older driver: the first five */
@@ -1421,9 +1464,11 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 		ok = dsp_push_tone(bass, treble) == 0 && dsp_push_volume(s) == 0;
 		eq = dsp_push_eq(flt, &r);
 		off = (size_t)snprintf(resp, rcap, "{\"ok\":%s,%s\"bass\":%d,\"treble\":%d,\"loudness\":%d,"
-			 "\"eq\":\"%s\",\"processor\":\"%s\",\"dest\":\"%s\",\"eq_used\":%d,\"eq_skipped\":%d,\"eq_full\":%d,\"peq\":[",
+			 "\"eq\":\"%s\",\"processor\":\"%s\",\"dest\":\"%s\",\"eq_used\":%d,\"eq_skipped\":%d,\"eq_full\":%d,"
+			 "\"warm\":\"%s\",\"warm_k\":[%d,%d,%d],\"peq\":[",
 			 ok ? "true" : "false", ok ? "" : "\"error\":\"dsp_unavailable\",",
-			 (int)bass, (int)treble, (int)loudness, eq, r.processor, r.dest, r.used, r.skipped, r.full);
+			 (int)bass, (int)treble, (int)loudness, eq, r.processor, r.dest, r.used, r.skipped, r.full,
+			 r.warm, (int)r.wk.k2, (int)r.wk.k3, (int)r.wk.kl);
 		for (b = 0; b < ZP100_EQ_BANDS && off < rcap; b++)
 			off += (size_t)snprintf(resp + off, rcap - off, "%s\"%.0f:%.1f:%.2f\"", b ? "," : "",
 						flt[b].f0, flt[b].tenths / 10.0, flt[b].q);

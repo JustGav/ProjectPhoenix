@@ -139,7 +139,7 @@ textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical;box-s
       <button id="dspSaveAsBtn" class="sec" type="button">Save As</button>
       <button id="dspDeleteBtn" class="sec" type="button">Delete</button>
     </div>
-    <pre id="dspLog">Bass, treble, loudness and the EQ apply as you set them. Bass and treble boosts are limited near full volume; EQ boosts are not. A higher Q is a narrower filter. The Audio Processor copies an amplifier's tone, not its distortion. The shaper is saved only.</pre>
+    <pre id="dspLog">Bass, treble, loudness and the EQ apply as you set them. Bass and treble boosts are limited near full volume; EQ boosts are not. A higher Q is a narrower filter. The Audio Processor copies an amplifier's tone; only the MC275 + valve warmth choice also adds valve-style harmonics, more on loud passages. The shaper is saved only.</pre>
   </section>
 
 
@@ -254,7 +254,7 @@ GET/POST /cgi-bin/api/dsp/peq3       freq:gain:q
 GET/POST /cgi-bin/api/dsp/peq4       freq:gain:q
 GET/POST /cgi-bin/api/dsp/peq5       freq:gain:q
 GET/POST /cgi-bin/api/dsp/shaper     0..100
-GET/POST /cgi-bin/api/dsp/processor  flat|mc275|quad2|marantz8b|st70
+GET/POST /cgi-bin/api/dsp/processor  flat|mc275|mc275w|quad2|marantz8b|st70
 GET/POST /cgi-bin/api/dsp/dest       none|bw683s2|bronze50|radius90hd
 POST /cgi-bin/api/dsp/save_as    value=name
 POST /cgi-bin/api/dsp/delete     value=name
