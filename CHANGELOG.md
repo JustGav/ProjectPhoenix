@@ -4,6 +4,17 @@ Releases of Project Phoenix for the Sonos ZP100. A release is named after its bu
 
 From 2026.12.24-1023 on, a speaker on the A/B layout updates its whole firmware from the dashboard's **Firmware** card ([README §12](README.md#12-firmware-updates-and-rollback)). Older releases need a full install with install0 ([README §7](README.md#7-install-or-upgrade-the-firmware)). App changes alone can also be installed over the air from the **Apps** card ([README §9](README.md#9-updating-apps-over-the-air)).
 
+## 2026.12.29-1752
+
+**Hold Mute to switch the amplifier off or on, and valve warmth for three more amplifiers.** Update from the dashboard's **Firmware** card. Updating `zp100d` alone from the **Apps** card gives you the Mute button change but not the new warmth choices.
+
+- **Hold Mute for 1.5 seconds** to switch the amplifier off or on. The front LED turns white for off and orange for on. Switching it on also unmutes. A short press still mutes, but now when you let go.
+- **Off stays off.** An amplifier switched off by hand stays off through the current music, the next tracks and Line In. It comes back when you hold Mute again, switch it on from the dashboard, or start playing something after at least 10 seconds of silence. The amplifier switch in the dashboard and the API now works the same way. Before, the amplifier came straight back on if something was playing.
+- **What stops with it.** The DSP stops with the amplifier, so a speaker sharing its Line In with Music Assistant stops sending it. A Chromecast or Sonos track that is playing will probably stop too; this was not tested.
+- **Valve warmth** is now also available for the **Quad II**, **Marantz Model 8B** and **Dynaco Stereo 70** in the **DSP Profiles** card, each with its own mix of 2nd and 3rd harmonics. The [DSP profiles guide](docs/dsp-profiles.md) has the amounts and what they are based on. As with the MC275, they are exaggerated so that they can be heard. Your current choice does not change until you pick another.
+- **API.** `/cgi-bin/api/dsp/processor` also accepts `quad2w`, `marantz8bw` and `st70w`.
+- The Mute button was tested on one speaker with SendSpin. Line In, Chromecast, AirPlay and Sonos were not tested with it.
+
 ## 2026.12.29-1606
 
 **A valve warmth choice in the Audio Processor.** Update from the dashboard's **Firmware** card. The DSP driver changed as well as `zp100d` and the dashboard, so updating `zp100d` alone from the **Apps** card is not enough.

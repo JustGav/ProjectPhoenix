@@ -1,6 +1,6 @@
 # DSP profiles
 
-How to shape the ZP100's sound from the dashboard's **DSP Profiles** card, and how it works inside. This page describes release 2026.12.29-1606. What changed in each release is in the [changelog](../CHANGELOG.md).
+How to shape the ZP100's sound from the dashboard's **DSP Profiles** card, and how it works inside. This page describes release 2026.12.29-1752. What changed in each release is in the [changelog](../CHANGELOG.md).
 
 The DSP needs its code from your own speaker first: see [The DSP firmware](../README.md#11-the-dsp-firmware).
 
@@ -28,27 +28,44 @@ Except for presets, changes to the sound apply as soon as you make them. The gra
 | McIntosh MC275 | `mc275` | +1.0 dB | −0.5 dB | – |
 | McIntosh MC275 + valve warmth | `mc275w` | +1.0 dB | −0.5 dB | 2nd and 3rd |
 | Quad II | `quad2` | +1.2 dB | −2.0 dB | – |
+| Quad II + valve warmth | `quad2w` | +1.2 dB | −2.0 dB | 2nd and 3rd |
 | Marantz Model 8B | `marantz8b` | +0.7 dB | −1.0 dB | – |
+| Marantz Model 8B + valve warmth | `marantz8bw` | +0.7 dB | −1.0 dB | 2nd and 3rd |
 | Dynaco Stereo 70 | `st70` | +1.0 dB | −0.6 dB | – |
+| Dynaco Stereo 70 + valve warmth | `st70w` | +1.0 dB | −0.6 dB | 2nd and 3rd |
 
 These are tones inspired by the amplifiers, based on published figures and made larger so that you can hear them. They are not measurements or models of the amplifiers. The names only say what inspired each one; there is no connection to the manufacturers.
 
 ### Valve warmth
 
-An equaliser changes how loud each frequency is. It can't add the harmonics that a valve amplifier makes, so **McIntosh MC275 + valve warmth** has a separate stage for them. The harmonics grow with the level of the recording, so loud passages get more than quiet ones.
+An equaliser changes how loud each frequency is. It can't add the harmonics that a valve amplifier makes, so the **+ valve warmth** choices have a separate stage for them. The harmonics grow with the level of the recording, so loud passages get more than quiet ones.
 
-| Test tone (simulated) | Harmonics added |
-|---|---|
-| 1 kHz at full level | 2.4% 2nd, 0.6% 3rd |
-| 1 kHz, 20 dB quieter | 0.24% 2nd |
-| 40 Hz at full level | 2.7% 2nd, 2.2% 3rd |
+Harmonics added to a full-level test tone, simulated:
 
-- **It is exaggerated on purpose.** [Stereophile measured](https://stereophile.com/content/mcintosh-mc275-power-amplifier-measurements) a real MC275 at well below 0.1% distortion under normal loads, mostly 2nd harmonic, with more 3rd in the bass at higher power. Valve warmth keeps that pattern at a much higher level.
+| Choice | 1 kHz | 40 Hz | Character |
+|---|---|---|---|
+| MC275 + valve warmth | 2.4% 2nd, 0.6% 3rd | 2.7% 2nd, 2.2% 3rd | Mostly 2nd |
+| Quad II + valve warmth | 2.9% 2nd, 0.8% 3rd | 3.3% 2nd, 3.1% 3rd | The most 2nd, with a fuller bass |
+| Marantz 8B + valve warmth | 1.6% 2nd, 1.4% 3rd | 1.7% 2nd, 2.3% 3rd | The least added |
+| Stereo 70 + valve warmth | 2.2% 2nd, 2.0% 3rd | 2.5% 2nd, 4.5% 3rd | The most 3rd, strongest in the bass |
+
+With a tone 20 dB quieter, the 2nd harmonic is about a tenth of these figures and the 3rd almost disappears.
+
+- **It is exaggerated on purpose.** The real amplifiers measure about 0.2% or less in the midrange. Valve warmth follows the pattern of the published figures below at a much higher level. The amounts are our own choice.
 - **It works at any volume setting**, because the speaker's volume control comes after it.
 - **It applies to everything the speaker plays**, Line In included. It does not change the line-in audio shared with Music Assistant.
-- **It is about 0.5 dB quieter** than the tone-only choice, to leave room for the harmonics. Allow for that when you compare them.
+- **It is slightly quieter** than the tone-only choice: about 0.6 to 0.9 dB at 1 kHz on the loudest peaks, and up to 1.6 dB in the deep bass. Allow for that when you compare them.
 - **It adds no buffering**, so Line In and SendSpin's low-delay mode are not delayed further.
 - **It adds about 5 to 7 points of CPU use**, measured with Line In playing.
+
+What the amounts are based on:
+
+| Amplifier | Published figures | Estimated |
+|---|---|---|
+| MC275 | [Stereophile](https://stereophile.com/content/mcintosh-mc275-power-amplifier-measurements): well below 0.1% under normal loads, mostly 2nd harmonic, more 3rd in the bass at higher power | – |
+| Quad II | [Keith Snook](https://keith-snook.info/quad-ii-valve-power-amplifier.html): 0.14% at 1 kHz and about 10 W, 2nd usually largest, often above 0.7% at 50 Hz. [Turner Audio](https://www.turneraudio.com.au/quad2powerampmods.html) found mainly 3rd instead | Amount of 3rd harmonic |
+| Marantz 8B | [rubli.net](https://rubli.net/classic_amps/files/tests/marantz/8b.htm): about 0.1% at 35 W, 0.29% at 20 Hz | Split between 2nd and 3rd: no published figure found |
+| Stereo 70 | [Bench tests of a stock amplifier](https://audiokarma.org/forums/threads/dynaco-st-70-base-line-testing.578485/): 0.18% at 1 kHz and 1.0% at 20 Hz, at about 27 W | Split between 2nd and 3rd, from [Stereophile's test](https://www.stereophile.com/content/dynaco-stereo-70-ii-power-amplifier-measurements) of the later Stereo 70 II, where they were equal |
 
 ## Destination speakers
 

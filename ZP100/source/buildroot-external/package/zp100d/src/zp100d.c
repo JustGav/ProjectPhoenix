@@ -59,6 +59,12 @@
 #define KEY_VOLDOWN     0x02
 #define KEY_MUTE        0x04
 
+/* Mute key: a short press mutes, a hold of this long switches the amp. */
+#define MUTE_HOLD_MS    1500
+/* An amp switched off by hand comes back on for a source only when that source
+ * has been silent for this long, so the next track does not wake it. */
+#define NEW_PLAY_GAP_MS 10000
+
 #define ST_AMP_PWR      0x0100
 #define ST_AMP_MUTE     0x0200
 #define ST_SUB          0x0800
@@ -86,6 +92,7 @@
 #define RC_LINE_MARK      0xFE
 
 #define RC_R8_VERSION     3
+#define RC_R8_KEYS_NOW    4    /* keys held right now, active-low; cmd 15 queues the changes */
 #define RC_R8_KEYS        15
 #define RC_R8_LED         17   /* 8-step pattern; stock anacapad: 0 off, 1 white, 4 orange */
 #define RC_LED_WHITE      1
@@ -235,8 +242,12 @@ typedef struct {
 	bool capture_active;  /* a SendSpin source is streaming the line-in */
 	int standby_timeout_s; /* idle seconds before amp off; 0 disables */
 	int64_t last_audio_ms;
+	bool amp_held_off;    /* switched off by hand: only new playback wakes it */
+	int64_t quiet_since_ms[3]; /* SendSpin/receivers, line-in, capture; 0 = active */
 	uint8_t keymask;
 	uint8_t prev_keymask;
+	int64_t mute_down_ms; /* when the mute key went down */
+	bool mute_hold_done;  /* this press already switched the amp */
 	bool m16_connected;
 	uint8_t seq;
 	/* Real hardware (rincon) link state; raw values until bench-verified. */
@@ -258,6 +269,7 @@ typedef struct {
 static void m16_push_volume(int m16_fd, zp100_state_t *s);
 static void m16_push_mute_and_amp(int m16_fd, zp100_state_t *s);
 static void handle_buttons(int m16_fd, zp100_state_t *s, uint8_t km);
+static void check_mute_hold(int m16_fd, zp100_state_t *s);
 
 static int64_t monotonic_ms(void)
 {
@@ -612,6 +624,7 @@ static void rc_tick(int fd, zp100_state_t *s)
 		rc_poll_keys(fd, s);
 		s->rc_next_keys_ms = now + 250;
 	}
+	check_mute_hold(fd, s);
 	if (now >= s->rc_next_status_ms) {
 		rc_poll_status(fd, s);
 		s->rc_next_status_ms = now + 1000;
@@ -712,9 +725,38 @@ static void wake_amp_for_audio(int m16_fd, zp100_state_t *s)
 	}
 }
 
+/* The amp switched by hand: the mute key held down, or the dashboard and API. */
+static void set_amp_by_hand(int m16_fd, zp100_state_t *s, bool on)
+{
+	s->amp_power = on;
+	s->amp_held_off = !on;
+	if (on) mark_audio_activity(s);
+	m16_push_mute_and_amp(m16_fd, s);
+}
+
+/* True when a source has just started after NEW_PLAY_GAP_MS of silence. */
+static bool new_playback(zp100_state_t *s)
+{
+	const bool active[3] = { s->audio_playing, linein_playing(s), s->capture_active };
+	int64_t now = monotonic_ms();
+	bool fresh = false;
+
+	for (int i = 0; i < 3; i++) {
+		if (!active[i]) {
+			if (s->quiet_since_ms[i] == 0) s->quiet_since_ms[i] = now;
+		} else if (s->quiet_since_ms[i] != 0) {
+			if (now - s->quiet_since_ms[i] >= NEW_PLAY_GAP_MS) fresh = true;
+			s->quiet_since_ms[i] = 0;
+		}
+	}
+	return fresh;
+}
+
 static void check_standby(int m16_fd, zp100_state_t *s)
 {
 	int64_t idle_s;
+	if (new_playback(s)) s->amp_held_off = false;
+	if (s->amp_held_off) return;
 	/* The DSP stops with the amp, so a line-in capture keeps both awake. */
 	if (audio_is_playing(s) || s->capture_active) {
 		wake_amp_for_audio(m16_fd, s);
@@ -741,6 +783,7 @@ static void state_init(zp100_state_t *s)
 	s->cpu_temp_d10 = 350;
 	s->standby_timeout_s = 300;
 	s->last_audio_ms = monotonic_ms();
+	for (int i = 0; i < 3; i++) s->quiet_since_ms[i] = s->last_audio_ms;
 }
 
 static uint8_t vol_to_codec(int vol)
@@ -1252,6 +1295,7 @@ static void m16_push_mute_and_amp(int m16_fd, zp100_state_t *s)
 static void handle_buttons(int m16_fd, zp100_state_t *s, uint8_t km)
 {
 	uint8_t pressed = (uint8_t)(km & ~s->prev_keymask);
+	uint8_t released = (uint8_t)(~km & s->prev_keymask);
 	s->prev_keymask = km;
 	s->keymask = km;
 
@@ -1267,10 +1311,39 @@ static void handle_buttons(int m16_fd, zp100_state_t *s, uint8_t km)
 		if (s->volume < 0) s->volume = 0;
 		m16_push_volume(m16_fd, s);
 	}
+	/* Mute acts on release: only then is it known not to be a hold. */
 	if (pressed & KEY_MUTE) {
+		s->mute_down_ms = monotonic_ms();
+		s->mute_hold_done = false;
+	}
+	if ((released & KEY_MUTE) && !s->mute_hold_done) {
 		s->mute = !s->mute;
 		m16_push_mute_and_amp(m16_fd, s);
 	}
+}
+
+/* The mute key held for MUTE_HOLD_MS: switch the amp, without waiting for the release. */
+static void check_mute_hold(int m16_fd, zp100_state_t *s)
+{
+	bool on = !s->amp_power;
+
+	if (!(s->keymask & KEY_MUTE) || s->mute_hold_done) return;
+	if (monotonic_ms() - s->mute_down_ms < MUTE_HOLD_MS) return;
+	if (g_proto == M16_PROTO_RINCON) {
+		/* Ask the R8 what is held now, so a lost release cannot switch the amp. */
+		uint8_t out[RC_MAX_REPLY];
+		int olen = 0;
+		int hdr = rc_xfer(m16_fd, s, RC_TGT_R8, RC_R8_KEYS_NOW, NULL, 0, out, (int)sizeof(out), &olen);
+
+		if (hdr < 0 || !(hdr & RC_HDR_VALID) || olen < 1) return;
+		handle_buttons(m16_fd, s, (uint8_t)(~out[0] & 0x07));
+		if (!(s->keymask & KEY_MUTE)) return;
+	}
+	s->mute_hold_done = true;
+	/* Switched on at the speaker means sound is wanted: do not come back muted. */
+	if (on) s->mute = false;
+	fprintf(stderr, "zp100d: mute key held, amp %s\n", on ? "on" : "off");
+	set_amp_by_hand(m16_fd, s, on);
 }
 
 static void check_fault_automute(int m16_fd, zp100_state_t *s)
@@ -1482,9 +1555,7 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 		return;
 	}
 	if (strcmp(cmd, "set_amp") == 0 && n == 2) {
-		s->amp_power = (atoi(arg) != 0);
-		if (s->amp_power) mark_audio_activity(s);
-		m16_push_mute_and_amp(m16_fd, s);
+		set_amp_by_hand(m16_fd, s, atoi(arg) != 0);
 		format_status_json(s, resp, rcap);
 		return;
 	}
@@ -1540,7 +1611,7 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 			return;
 		}
 		s->capture_active = (arg[0] == '1');
-		if (s->capture_active) wake_amp_for_audio(m16_fd, s);
+		if (s->capture_active) check_standby(m16_fd, s);
 		else mark_audio_activity(s);
 		format_status_json(s, resp, rcap);
 		return;
@@ -1551,7 +1622,7 @@ static void handle_ctl_cmd(int m16_fd, zp100_state_t *s, const char *line, char 
 			return;
 		}
 		s->audio_playing = (arg[0] == '1');
-		if (s->audio_playing) wake_amp_for_audio(m16_fd, s);
+		if (s->audio_playing) check_standby(m16_fd, s);
 		else mark_audio_activity(s);
 		format_status_json(s, resp, rcap);
 		return;
@@ -1869,6 +1940,7 @@ int main(int argc, char **argv)
 		} else if (pr == 0 && m16_fd >= 0) {
 			poll_m16_once(m16_fd, &st);
 		}
+		if (g_proto != M16_PROTO_RINCON) check_mute_hold(m16_fd, &st);
 		check_standby(m16_fd, &st);
 	}
 

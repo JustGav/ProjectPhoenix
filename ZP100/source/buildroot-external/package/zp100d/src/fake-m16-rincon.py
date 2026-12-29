@@ -15,6 +15,7 @@ A socket cannot carry modem lines, so zp100d sends line changes in-band on
 non-tty links as [0xFE][mctrl] (TIOCM_RTS = 0x004, TIOCM_DTR = 0x002).
 
 Control socket (one line per connection): press <volup|voldn|mute>,
+down <key>, up <key>, lostup <key> (release without an event),
 jack <sub|linein> <0|1>, silent <0|1>, state  -> JSON reply.
 """
 import argparse, json, os, select, socket, threading
@@ -34,6 +35,7 @@ class Mcu:
         self.linein = False
         self.silent = False
         self.keyq = []
+        self.held = 0
         self.log = []
 
     def status_bits(self):
@@ -62,7 +64,7 @@ class Mcu:
                         return self.reply([1, km & 0xFF, km >> 8])
                     return self.reply([0, 0, 0])
                 if cmd == 4:
-                    return self.reply([0x7, 0])
+                    return self.reply([0x7 & ~self.held, 0])
                 return self.reply([], valid=False)
             if cmd == 29:
                 return self.reply(b"3.4-12")
@@ -136,6 +138,15 @@ def serve_ctl(path, mcu, attn_event):
             if words[:1] == ["press"] and words[1] in KEYS:
                 mcu.keyq += [KEYS[words[1]], 0]   # press, release
                 attn_event.set()
+            elif words[:1] == ["down"] and words[1] in KEYS:
+                mcu.held |= KEYS[words[1]]
+                mcu.keyq.append(mcu.held)
+                attn_event.set()
+            elif words[:1] in (["up"], ["lostup"]) and words[1] in KEYS:
+                mcu.held &= ~KEYS[words[1]]
+                if words[0] == "up":
+                    mcu.keyq.append(mcu.held)
+                    attn_event.set()
             elif words[:1] == ["jack"]:
                 setattr(mcu, words[1], words[2] == "1")
             elif words[:1] == ["silent"]:

@@ -45,7 +45,7 @@ F=$(fake state)
 check 'f["amp_pwr"]==0 and f["amp_mute"]==1 and f["codec_mute"]==[1,1,1]' "$ST" "$F"
 
 echo "[2/8] Frames on the wire: amp power, amp mute and codec mute as decoded"
-check '[0,"m16",28,[0]]==[0]+f["log"][[i for i,e in enumerate(f["log"]) if e[1]==28][0]] and ["m16",16,[2,1]] in f["log"] and ["r8",3,[]] in f["log"] and ["r8",17,[4]*8] in f["log"]' "$ST" "$F"
+check '[0,"m16",28,[0]]==[0]+f["log"][[i for i,e in enumerate(f["log"]) if e[1]==28][0]] and ["m16",16,[2,1]] in f["log"] and ["r8",3,[]] in f["log"] and ["r8",17,[1]*8] in f["log"]' "$ST" "$F"
 
 echo "[3/8] set_amp 1 then set_mute 0 -> fake amp on, unmuted, codecs open"
 zp set_amp 1 >/dev/null
@@ -83,6 +83,8 @@ check 'd["ok"] is False' "$R"
 echo "[7b] DSP driver: stopped before amp power-off, reset+enabled+booted on power-on"
 zp set_amp 1 >/dev/null
 : > "$DSP_PROC"
+sleep 0.3	# the line-in monitor state is sent as soon as the driver appears
+: > "$DSP_PROC"
 zp set_amp 0 >/dev/null
 F=$(fake state)
 [ "$(cat "$DSP_PROC")" = "stop" ] || { echo "FAIL: driver not stopped before amp off: '$(cat "$DSP_PROC")'"; exit 1; }
@@ -97,6 +99,58 @@ zp set_amp 1 >/dev/null
 zp dsp_power 0 >/dev/null
 [ "$(cat "$DSP_PROC")" = "stop" ] || { echo "FAIL: dsp_power 0 did not stop the driver first"; exit 1; }
 rm -f "$DSP_PROC"
+
+echo "[7c] Mute key held: amp off while playing, stays off for the next track, held again: on"
+amp() { check "d['amp_power'] is $1 and d['mute'] is $2 and f['amp_pwr']==$3" "$(zp status)" "$(fake state)"; }
+zp set_amp 1 >/dev/null
+zp set_mute 0 >/dev/null
+zp audio_active 1 >/dev/null
+fake down mute >/dev/null
+sleep 0.9
+amp True False 1			# held, but not for long enough yet
+sleep 1.2
+amp False False 0			# off while still held
+fake up mute >/dev/null
+sleep 0.5
+amp False False 0			# the release must not mute
+zp audio_active 1 >/dev/null		# players repeat this every second
+amp False False 0
+zp audio_active 0 >/dev/null
+sleep 1
+zp audio_active 1 >/dev/null		# next track
+sleep 0.3
+amp False False 0
+zp set_mute 1 >/dev/null
+fake down mute >/dev/null
+sleep 2.1
+fake up mute >/dev/null
+sleep 0.5
+amp True False 1			# on, and not muted
+
+echo "[7d] A release that never arrives counts as a short press, not a hold"
+fake down mute >/dev/null
+sleep 0.4
+fake lostup mute >/dev/null
+sleep 1.8
+amp True True 1
+zp set_mute 0 >/dev/null
+
+echo "[7e] Line-in and capture do not undo a manual off; new playback after a pause does"
+zp audio_active 0 >/dev/null
+zp set_input linein >/dev/null
+zp capture_active 1 >/dev/null
+sleep 0.3
+zp set_amp 0 >/dev/null
+sleep 1.3
+zp capture_active 1 >/dev/null
+amp False False 0
+sleep 9.5
+amp False False 0
+zp audio_active 1 >/dev/null
+amp True False 1
+zp audio_active 0 >/dev/null
+zp capture_active 0 >/dev/null
+zp set_input sendspin >/dev/null
 
 echo "[8/8] Standby: idle timeout powers the amp down; silent MCU -> link down"
 zp audio_active 0 >/dev/null

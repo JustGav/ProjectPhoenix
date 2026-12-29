@@ -349,7 +349,7 @@ The default dashboard password is **`phoenix`**. Change it straight away in the 
 |---|---|
 | **Status** | Speaker name (shared by every player), the app update repository, player and Line In on/off switches and priority order, SendSpin pairing and low delay |
 | **Audio & Amp** | Volume, mute, input, line-out, subwoofer, standby timer, amplifier and front-panel status |
-| **DSP Profiles** | Bass, treble, loudness, five parametric EQ filters, Audio Processor (valve-amplifier tones, one with added valve-style harmonics), Destination speaker (B&W 683 S2, Monitor Audio Bronze 50 6G and Radius 90HD) and saved profiles. See the [DSP profiles guide](docs/dsp-profiles.md) |
+| **DSP Profiles** | Bass, treble, loudness, five parametric EQ filters, Audio Processor (valve-amplifier tones, each also available with added valve-style harmonics), Destination speaker (B&W 683 S2, Monitor Audio Bronze 50 6G and Radius 90HD) and saved profiles. See the [DSP profiles guide](docs/dsp-profiles.md) |
 | **DAC & DSP** | Cirrus DAC and TI DSP status |
 | **Wi-Fi** | Scan for and join a network (ath5k) |
 | **Credentials** | Dashboard password and the HTTP API key |
@@ -357,6 +357,16 @@ The default dashboard password is **`phoenix`**. Change it straight away in the 
 | **Apps** | Installed app versions, update checks, uploads and reset to factory |
 
 ![Status card](docs/images/status-card.png)
+
+### Front buttons
+
+| Button | Use |
+|---|---|
+| **Volume up / down** | Changes the volume in steps of 5 |
+| **Mute**, short press | Mutes or unmutes when you let go |
+| **Mute**, held for 1.5 seconds | Switches the amplifier off or on. The LED turns white when it is off and orange when it is on. Switching it on also unmutes |
+
+An amplifier that you switch off by hand, with the button, the dashboard or the API, stays off while the current music or Line In carries on, and through the next tracks. To bring it back, hold Mute again, switch it on from the dashboard, or start playing something after at least 10 seconds of silence. While it is off the DSP is stopped too, so the speaker does not share its Line In with Music Assistant.
 
 ### Set up Wi-Fi
 

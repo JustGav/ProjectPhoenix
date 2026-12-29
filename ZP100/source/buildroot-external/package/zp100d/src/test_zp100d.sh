@@ -104,8 +104,8 @@ printf 'peq1=60:1:1\nprocessor=nope\ndest=none\n' > "$WORKDIR/dsp.conf"
 ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl dsp_sync || true)
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["eq_used"]==1 and d["eq_full"]==0, d' "$ST"
 
-echo "[warm] only mc275w has valve warmth; its tone filters still load"
-for p in mc275w:205,98,328 mc275:0,0,0 nope:0,0,0; do
+echo "[warm] only the w choices have valve warmth; their tone filters still load"
+for p in mc275w:205,98,328 quad2w:246,131,459 marantz8bw:131,229,197 st70w:180,328,492 mc275:0,0,0 st70:0,0,0 nope:0,0,0; do
 	printf 'processor=%s\ndest=none\n' "${p%%:*}" > "$WORKDIR/dsp.conf"
 	ST=$("$ZP100D_BIN" --sock "$ZP_SOCK" --ctl dsp_sync || true)
 	python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["warm_k"]==[int(x) for x in sys.argv[2].split(",")] and d["eq_used"]==(0 if d["processor"]=="nope" else 2), d' "$ST" "${p#*:}"
