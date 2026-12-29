@@ -66,6 +66,7 @@ HomeAssistant/
   xtream-tunnel/     Xtream Tunnel, a Home Assistant app: TV through a VPN, with a guide and recordings
   xtream-multicast/  its helper, which sends channels to your network as multicast
 repository.yaml  lets Home Assistant's app store read this repository
+docs/dsp-profiles.md  guide to the DSP Profiles card: amplifiers, valve warmth, speakers, EQ and API
 docs/images/  wiring diagrams and dashboard screenshots used in this README
 ```
 
@@ -348,7 +349,7 @@ The default dashboard password is **`phoenix`**. Change it straight away in the 
 |---|---|
 | **Status** | Speaker name (shared by every player), the app update repository, player and Line In on/off switches and priority order, SendSpin pairing and low delay |
 | **Audio & Amp** | Volume, mute, input, line-out, subwoofer, standby timer, amplifier and front-panel status |
-| **DSP Profiles** | Bass, treble, loudness, five parametric EQ filters, Audio Processor (valve-amplifier tones, one with added valve-style harmonics), Destination speaker (B&W 683 S2, Monitor Audio Bronze 50 6G and Radius 90HD) and saved profiles |
+| **DSP Profiles** | Bass, treble, loudness, five parametric EQ filters, Audio Processor (valve-amplifier tones, one with added valve-style harmonics), Destination speaker (B&W 683 S2, Monitor Audio Bronze 50 6G and Radius 90HD) and saved profiles. See the [DSP profiles guide](docs/dsp-profiles.md) |
 | **DAC & DSP** | Cirrus DAC and TI DSP status |
 | **Wi-Fi** | Scan for and join a network (ath5k) |
 | **Credentials** | Dashboard password and the HTTP API key |
@@ -430,6 +431,8 @@ ZP100/tools/zp100-dsp-install.sh --dsp zp100-dsp.bin --forget-host <speaker-addr
 `zp100-dsp-install.sh` copies the file to the speaker over SSH and starts the DSP. Run it right after the first boot of an install: it waits until SSH lets it in, so add your public key in the dashboard's **SSH Access** card while it waits (`--key` picks the private key if it isn't ssh's default). It checks the file's header and length before copying, copies only if the speaker's copy differs, and ends with `DSP running`. `--forget-host` drops the speaker's old host key, which every full install replaces. Firmware updates from the dashboard keep `/jffs`, so they don't need it.
 
 `Starting DSP: OK` on the console also means it worked. While something plays, the DAC & DSP card shows the DSP as Running. When nothing plays, the amplifier goes into standby and the DSP stops with it. It boots again as soon as something plays, with your volume, bass and treble. Without the file, the speaker boots normally but stays silent.
+
+Once the DSP is running, the [DSP profiles guide](docs/dsp-profiles.md) explains how to shape the sound: valve-amplifier tones, valve warmth, speaker corrections and the parametric EQ.
 
 ---
 
